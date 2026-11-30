@@ -1,0 +1,49 @@
+# AGENTS.md
+
+Rules for AI agents in `lifecycle/`. Every rule is absolute.
+
+| Need | Owner |
+|---|---|
+| Design, package map, contracts | `docs/PLAN.md` |
+| Release history | `docs/CHANGELOG.md` |
+| Make targets | `Makefile` |
+
+## 1. Principles
+
+- Pick the correct design, even when it takes a large refactor. A workaround that keeps the defect class is wrong.
+- One fact, one owner, in code and in docs. Search for an existing helper before writing one.
+- Fail closed. Unknown or failed state returns an error. Never `catch {}`, never a silent default.
+- Errors match with `errors.Is` and `errors.As` on sentinels and typed errors, never by text.
+- No dead code, no shims, no commented code.
+- Lower packages never import higher ones. Only the root package imports cobra.
+- The framework knows no program. Program names, paths and texts come from `Program`.
+
+## 2. Writing
+
+Plain and dense: one idea per sentence, short sentences, no filler. Full words in every identifier, file, flag, variable and message key (`configuration`, not `config`; `arguments`, not `args`). Accepted as is: `id`, `url`, `http`, `json`, `min`, `max`, `i`/`j` in short loops, `ctx`, `stdin`/`stdout`/`stderr`.
+
+User-facing text answers one question: what is this, what do I do, what happened. Every user-facing text is a key in `text_en.go` and `text_ru.go` under `lifecycle.`. Add a key to both files together.
+
+## 3. Commands
+
+Use the `Makefile`:
+
+| Target | Use |
+|---|---|
+| `make go-vet` | `go vet` for the host and for Linux, macOS, FreeBSD and Windows |
+| `make go-test` | Tests (`PACKAGE=./configuration/...` while iterating, then one full run) |
+| `make go-test-race` | Tests with the race detector |
+| `make go-fmt`, `make go-fmt-check` | Apply or check `gofmt` |
+| `make go-tidy` | `go mod tidy` |
+
+Every change ends with `make go-vet`, `make go-test` and `make go-fmt-check` clean.
+
+## 4. Git
+
+Read-only git is allowed. Commit only when instructed. Never push, tag, reset or amend. Commits carry no AI attribution.
+
+## 5. Compatibility
+
+- A released configuration migration is frozen: never edited, never reused, never removed.
+- The lock record, the stop event name, the package marker and the service names are contracts with running processes and with llm-packages. A change to one is a breaking change.
+- Versions follow semver. The human publishes releases and creates tags. `docs/CHANGELOG.md` keeps one unreleased entry at the top: `## Done (YYYY-MM-DD, vX.Y.Z)`, the latest tag bumped by the highest level among its items.

@@ -1,0 +1,127 @@
+//go:build windows
+
+package process
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// DetachedAttributes gives the child a hidden console of its own in a new
+// process group. Closing the terminal or pressing Ctrl+C in it does not
+// reach the child. Console programs the child starts open no window.
+func DetachedAttributes() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{
+		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NEW_CONSOLE,
+		HideWindow:    true,
+	}
+}
+
+// stopEventName names the event that asks process pid of program name to
+// shut down. The Global namespace lets a stop from another logon session
+// reach the process. The default security of the event admits only the
+// same user and administrators.
+func stopEventName(name string, pid int) (*uint16, error) {
+	return windows.UTF16PtrFromString(fmt.Sprintf(`Global\%s-stop-%d`, name, pid))
+}
+
+// RequestStop sets the stop event of process pid.
+func RequestStop(name string, pid int) error {
+	eventName, err := stopEventName(name, pid)
+	if err != nil {
+		return err
+	}
+	event, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, eventName)
+	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		return ErrNoStopEvent
+	}
+	if err != nil {
+		return fmt.Errorf("open stop event: %w", err)
+	}
+	defer windows.CloseHandle(event)
+	if err := windows.SetEvent(event); err != nil {
+		return fmt.Errorf("set stop event: %w", err)
+	}
+	return nil
+}
+
+// ShutdownContext ends on Ctrl+C, on SIGTERM (console close, logoff,
+// system shutdown) and when RequestStop sets the stop event of this
+// process. An existing event of that name fails the call: another process
+// could set it.
+func ShutdownContext(parent context.Context, name string) (context.Context, context.CancelFunc, error) {
+	eventName, err := stopEventName(name, os.Getpid())
+	if err != nil {
+		return nil, nil, err
+	}
+	stopEvent, err := windows.CreateEvent(nil, 1, 0, eventName)
+	if err != nil {
+		if stopEvent != 0 {
+			windows.CloseHandle(stopEvent)
+		}
+		return nil, nil, fmt.Errorf("create stop event: %w", err)
+	}
+	releaseEvent, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		windows.CloseHandle(stopEvent)
+		return nil, nil, fmt.Errorf("create release event: %w", err)
+	}
+	signalContext, stopSignals := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := context.WithCancel(signalContext)
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		index, err := windows.WaitForMultipleObjects(
+			[]windows.Handle{stopEvent, releaseEvent}, false, windows.INFINITE)
+		if err != nil {
+			// A server that cannot receive stop requests shuts down.
+			fmt.Fprintln(os.Stderr, "wait for stop event:", err)
+			cancel()
+			return
+		}
+		if index == windows.WAIT_OBJECT_0 {
+			cancel()
+		}
+	}()
+	release := func() {
+		cancel()
+		stopSignals()
+		_ = windows.SetEvent(releaseEvent)
+		<-waited
+		windows.CloseHandle(stopEvent)
+		windows.CloseHandle(releaseEvent)
+	}
+	return ctx, release, nil
+}
+
+// ContainChildren puts the process into a job object that kills every
+// process in it when the last handle closes. The process holds that handle
+// until it exits, so a killed server takes its children along.
+func ContainChildren() error {
+	job, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return fmt.Errorf("create job object: %w", err)
+	}
+	information := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
+		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{
+			LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+		},
+	}
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&information)), uint32(unsafe.Sizeof(information))); err != nil {
+		windows.CloseHandle(job)
+		return fmt.Errorf("limit job object: %w", err)
+	}
+	if err := windows.AssignProcessToJobObject(job, windows.CurrentProcess()); err != nil {
+		windows.CloseHandle(job)
+		return fmt.Errorf("join job object: %w", err)
+	}
+	return nil
+}
