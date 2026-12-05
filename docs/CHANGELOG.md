@@ -1,5 +1,9 @@
 # Changelog
 
+## Done (2026-12-06, v0.1.1)
+
+- Fixed `update` stopping at a confirmation prompt: the APT, DNF, Zypper and pkg upgrade commands now pass `-y`.
+
 ## Done (2026-11-30, v0.1.0)
 
 - Added the framework: `Program`, `Execute` and the `serve`, `daemon`, `config`, `status`, `update` and `version` commands.

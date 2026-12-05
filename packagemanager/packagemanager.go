@@ -25,8 +25,9 @@ var ErrUnknownManager = errors.New("unknown package manager")
 type Manager struct {
 	// Name is the marker text, one of packaging.Managers.
 	Name string
-	// Commands upgrade the package, in order. Nix has none: a profile and a
-	// NixOS configuration upgrade in different ways.
+	// Commands upgrade the package, in order. They never prompt: each carries
+	// the confirmation flag of its tool. Nix has none: a profile and a NixOS
+	// configuration upgrade in different ways.
 	Commands [][]string
 	// Privileged reports commands that need root.
 	Privileged bool
@@ -80,19 +81,19 @@ func Named(name string, program Program, lookPath func(string) (string, error)) 
 	case packaging.ManagerNix:
 		return &Manager{Name: name}, nil
 	case packaging.ManagerAPT:
-		return &Manager{Name: name, Commands: [][]string{{"apt-get", "update"}, {"apt-get", "install", "--only-upgrade", binary}}, Privileged: true, ReplacesRunning: true}, nil
+		return &Manager{Name: name, Commands: [][]string{{"apt-get", "update"}, {"apt-get", "install", "-y", "--only-upgrade", binary}}, Privileged: true, ReplacesRunning: true}, nil
 	case packaging.ManagerDNFOrZypper:
 		switch {
 		case installed("dnf"):
-			return &Manager{Name: name, Commands: [][]string{{"dnf", "upgrade", "--refresh", binary}}, Privileged: true, ReplacesRunning: true}, nil
+			return &Manager{Name: name, Commands: [][]string{{"dnf", "upgrade", "-y", "--refresh", binary}}, Privileged: true, ReplacesRunning: true}, nil
 		case installed("zypper"):
-			return &Manager{Name: name, Commands: [][]string{{"zypper", "refresh"}, {"zypper", "update", binary}}, Privileged: true, ReplacesRunning: true}, nil
+			return &Manager{Name: name, Commands: [][]string{{"zypper", "refresh"}, {"zypper", "update", "-y", binary}}, Privileged: true, ReplacesRunning: true}, nil
 		}
 		return nil, fmt.Errorf("package manager %q: neither dnf nor zypper is installed", name)
 	case packaging.ManagerAPK:
 		return &Manager{Name: name, Commands: [][]string{{"apk", "update"}, {"apk", "upgrade", binary}}, Privileged: true, ReplacesRunning: true}, nil
 	case packaging.ManagerPkg:
-		return &Manager{Name: name, Commands: [][]string{{"pkg", "update"}, {"pkg", "upgrade", binary}}, Privileged: true, ReplacesRunning: true}, nil
+		return &Manager{Name: name, Commands: [][]string{{"pkg", "update"}, {"pkg", "upgrade", "-y", binary}}, Privileged: true, ReplacesRunning: true}, nil
 	}
 	return nil, fmt.Errorf("%w %q", ErrUnknownManager, name)
 }

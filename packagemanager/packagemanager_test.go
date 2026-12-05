@@ -32,9 +32,9 @@ func TestNamedKnowsEveryMarker(t *testing.T) {
 	}{
 		{"Scoop", "scoop update && scoop update llm-router", false, false},
 		{"Homebrew", "brew upgrade theslopmachine/packages/llm-router", false, true},
-		{"APT", "apt-get update && apt-get install --only-upgrade llm-router", true, true},
+		{"APT", "apt-get update && apt-get install -y --only-upgrade llm-router", true, true},
 		{"APK", "apk update && apk upgrade llm-router", true, true},
-		{"pkg", "pkg update && pkg upgrade llm-router", true, true},
+		{"pkg", "pkg update && pkg upgrade -y llm-router", true, true},
 	}
 	for _, testCase := range cases {
 		manager, err := Named(testCase.marker, router, lookPathOf())
@@ -65,11 +65,11 @@ func TestNamedNixHasNoCommands(t *testing.T) {
 
 func TestNamedPicksDnfBeforeZypper(t *testing.T) {
 	manager, err := Named("DNF or Zypper", router, lookPathOf("zypper", "dnf"))
-	if err != nil || manager.CommandLine() != "dnf upgrade --refresh llm-router" {
+	if err != nil || manager.CommandLine() != "dnf upgrade -y --refresh llm-router" {
 		t.Errorf("with both = %+v, %v, want dnf", manager, err)
 	}
 	manager, err = Named("DNF or Zypper", router, lookPathOf("zypper"))
-	if err != nil || manager.CommandLine() != "zypper refresh && zypper update llm-router" {
+	if err != nil || manager.CommandLine() != "zypper refresh && zypper update -y llm-router" {
 		t.Errorf("with zypper only = %+v, %v, want zypper", manager, err)
 	}
 	if _, err := Named("DNF or Zypper", router, lookPathOf()); err == nil {
