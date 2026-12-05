@@ -269,7 +269,7 @@ Scope is a separate answer: which instance a command acts on.
 
 | Command | Development | Standalone | Package | Container |
 |---|---|---|---|---|
-| `update` | Refuse without `--force` | Release swap | Manager upgrade, or the command for Nix and Scoop | Refuse |
+| `update` | Refuse without `--force` | Release swap | Manager upgrade, from a hidden copy of the binary for Scoop, or the command for Nix | Refuse |
 | `daemon` | Own process | Own process | Supervisor in system scope, own process in user scope | Own process |
 | `status`, `version` | Kind | Kind | Kind and manager | Kind |
 

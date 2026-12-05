@@ -164,13 +164,18 @@ binary. A server running in the foreground blocks the update: stop it
 first. Containers are not updated in place: pull a new image.
 
 A package install is updated through its package manager, with sudo or
-doas when it needs root. A service from the package restarts itself.`,
+doas when it needs root. A service from the package restarts itself.
+Scoop cannot replace a running program, so update continues from a copy
+in the background and writes its output to the update log.`,
 	"lifecycle.update.flag.check":          "only report whether an update exists",
 	"lifecycle.update.flag.force":          "allow a downgrade, a reinstall or an update of a development build",
 	"lifecycle.update.container":           "update is disabled in containers: pull a new image instead",
 	"lifecycle.update.development_build":   "build %q has no release version: use --force to install the latest release",
 	"lifecycle.update.packaged":            "installed by %[1]s: update it with %[1]s",
-	"lifecycle.update.packaged_running":    "installed by %s, which does not update a running program: run %s",
+	"lifecycle.update.handoff":             "%s does not update a running program: updating in the background, log: %s",
+	"lifecycle.update.handoff_copy":        "copy the update helper to %s",
+	"lifecycle.update.handoff_start":       "start the update helper %s",
+	"lifecycle.update.handoff_wait":        "wait for process %d to exit",
 	"lifecycle.update.via_manager":         "updating with %s: %s",
 	"lifecycle.update.no_new_package":      "%s is the latest version in the %s repository",
 	"lifecycle.update.not_in_path":         "%s is not found in PATH after the upgrade",

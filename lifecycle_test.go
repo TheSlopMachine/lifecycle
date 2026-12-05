@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TheSlopMachine/lifecycle/configuration"
 	"github.com/TheSlopMachine/lifecycle/instance"
@@ -239,6 +240,86 @@ func TestDaemonStartStatusStop(t *testing.T) {
 	}
 	if again := run("1.0.0", "daemon", "status"); again.code != notRunningExitCode {
 		t.Errorf("daemon status after stop = %+v", again)
+	}
+}
+
+// TestUpdateHandsOffToACopy runs update of a Scoop install. Scoop cannot
+// replace a running program, so update returns at once and a copy of the
+// binary runs the upgrade and writes the update log.
+func TestUpdateHandsOffToACopy(t *testing.T) {
+	box := newSandbox(t)
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(testBinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binaryName := packaging.BinaryName(sampleName, runtime.GOOS)
+	installDirectory := t.TempDir()
+	executable := filepath.Join(installDirectory, binaryName)
+	if err := os.WriteFile(executable, content, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := packaging.MarkerPath(executable, sampleName)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte(packaging.ManagerScoop+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scoopDirectory := t.TempDir()
+	scoopName, scoopScript := "scoop", "#!/bin/sh\necho \"fake scoop $*\"\n"
+	if runtime.GOOS == "windows" {
+		scoopName, scoopScript = "scoop.cmd", "@echo off\r\necho fake scoop %*\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(scoopDirectory, scoopName), []byte(scoopScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(box.configurationFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(box.configurationFile(), []byte("PORT=9003\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(executable, "update")
+	command.Env = append(os.Environ(),
+		programVariable+"=1",
+		versionVariable+"=1.0.0",
+		"PATH="+strings.Join([]string{scoopDirectory, installDirectory, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), "updating in the background") {
+		t.Fatalf("update output = %s", output)
+	}
+	state := filepath.Join(box.home, ".local", "state", sampleName)
+	logPath := filepath.Join(state, sampleName+".update.log")
+	var log []byte
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		log, _ = os.ReadFile(logPath)
+		if strings.Contains(string(log), "is the latest version in the Scoop repository") {
+			break
+		}
+	}
+	for _, want := range []string{"fake scoop update", "fake scoop update " + sampleName, "is the latest version in the Scoop repository"} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("update log lacks %q:\n%s", want, log)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(state, handoffDirectory, binaryName)); err != nil {
+		t.Errorf("update helper missing: %v", err)
+	}
+}
+
+func TestUpdateHandoffFlagsComeTogether(t *testing.T) {
+	newSandbox(t)
+	got := run("1.0.0", "update", "--"+handoffParentFlag, "1")
+	if got.code == 0 || !strings.Contains(got.errors, handoffExecutableFlag) {
+		t.Errorf("update with one handoff flag = %+v", got)
 	}
 }
 

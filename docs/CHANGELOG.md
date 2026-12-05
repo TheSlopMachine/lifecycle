@@ -1,5 +1,9 @@
 # Changelog
 
+## Done (2026-12-06, v0.1.2)
+
+- Fixed `update` of a Scoop install: it refused with "does not update a running program", because the update command is that program. It copies the binary to the state directory and continues from the copy, detached with a hidden console. The copy waits for the command to exit, runs Scoop, migrates the configuration, restarts the server and writes the update log `<program>.update.log` in the state directory.
+
 ## Done (2026-12-06, v0.1.1)
 
 - Fixed `update` stopping at a confirmation prompt: the APT, DNF, Zypper and pkg upgrade commands now pass `-y`.

@@ -4,10 +4,30 @@ package process
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 )
+
+// waitPollInterval paces the check of WaitExit.
+const waitPollInterval = 100 * time.Millisecond
+
+// WaitExit blocks until process pid ends. A pid that does not exist counts
+// as ended. A process still running after timeout returns ErrWaitTimeout.
+func WaitExit(pid int, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return ErrWaitTimeout
+		}
+		time.Sleep(waitPollInterval)
+	}
+}
 
 // DetachedAttributes puts the child in its own session so it survives the
 // terminal that started it.

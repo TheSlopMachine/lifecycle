@@ -9,10 +9,32 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+// WaitExit blocks until process pid ends. A pid that does not exist counts
+// as ended. A process still running after timeout returns ErrWaitTimeout.
+func WaitExit(pid int, timeout time.Duration) error {
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(pid))
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open process %d: %w", pid, err)
+	}
+	defer windows.CloseHandle(handle)
+	event, err := windows.WaitForSingleObject(handle, uint32(timeout.Milliseconds()))
+	switch {
+	case err != nil:
+		return fmt.Errorf("wait for process %d: %w", pid, err)
+	case event == uint32(windows.WAIT_TIMEOUT):
+		return ErrWaitTimeout
+	}
+	return nil
+}
 
 // DetachedAttributes gives the child a hidden console of its own in a new
 // process group. Closing the terminal or pressing Ctrl+C in it does not

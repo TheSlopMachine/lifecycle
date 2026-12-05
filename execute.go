@@ -157,6 +157,7 @@ func prepare(program *Program, command *cobra.Command) error {
 	found, err := installation.Detect(installation.Request{
 		Program:      packagemanager.Program{Name: program.Name, HomebrewTap: program.HomebrewTap},
 		BuildVersion: program.Build.Version,
+		Executable:   installedExecutable(command),
 	})
 	if err != nil {
 		return err

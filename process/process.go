@@ -13,6 +13,10 @@ import (
 // it runs a build or a mode without the stop event.
 var ErrNoStopEvent = errors.New("the process accepts no stop requests")
 
+// ErrWaitTimeout reports a process that was still running when the wait
+// for its exit ended.
+var ErrWaitTimeout = errors.New("the process is still running")
+
 // Kill ends process pid at once: SIGKILL, or TerminateProcess on Windows.
 func Kill(pid int) error {
 	process, err := os.FindProcess(pid)

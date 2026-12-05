@@ -18,6 +18,7 @@ import (
 	"github.com/TheSlopMachine/lifecycle/packagemanager"
 	"github.com/TheSlopMachine/lifecycle/packaging"
 	"github.com/TheSlopMachine/lifecycle/privilege"
+	"github.com/TheSlopMachine/lifecycle/process"
 	"github.com/TheSlopMachine/lifecycle/release"
 	"github.com/TheSlopMachine/lifecycle/text"
 	"github.com/TheSlopMachine/lifecycle/version"
@@ -32,6 +33,7 @@ var releaseAPIBase = release.DefaultAPIBase
 
 func newUpdateCommand(program *Program) *cobra.Command {
 	var check, force bool
+	var relocated handoff
 	command := &cobra.Command{
 		Use:     "update",
 		Short:   text.T("lifecycle.update.short"),
@@ -40,16 +42,17 @@ func newUpdateCommand(program *Program) *cobra.Command {
 		GroupID: GroupMaintain,
 		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
-			return runUpdate(command.Context(), ContextOf(command), check, force)
+			return runUpdate(command.Context(), ContextOf(command), check, force, relocated)
 		},
 	}
+	addHandoffFlags(command, &relocated)
 	annotate(command, annotationRoot, rootPackageManager)
 	command.Flags().BoolVar(&check, "check", false, text.T("lifecycle.update.flag.check"))
 	command.Flags().BoolVar(&force, "force", false, text.T("lifecycle.update.flag.force"))
 	return command
 }
 
-func runUpdate(ctx context.Context, current *Context, check, force bool) error {
+func runUpdate(ctx context.Context, current *Context, check, force bool, relocated handoff) error {
 	if current.Installation.Kind == installation.KindContainer {
 		return errors.New(text.T("lifecycle.update.container"))
 	}
@@ -59,7 +62,7 @@ func runUpdate(ctx context.Context, current *Context, check, force bool) error {
 		return errors.New(text.T("lifecycle.update.development_build", build))
 	}
 	if current.Installation.Manager != nil && !check {
-		return updateWithManager(ctx, current, build)
+		return updateWithManager(ctx, current, build, relocated)
 	}
 	client := release.Client{
 		Repository: current.Program.Repository,
@@ -176,14 +179,19 @@ func updateFromRelease(ctx context.Context, current *Context, client release.Cli
 
 // updateWithManager upgrades the package with the package manager that
 // installed it. The repository of the package decides which version is the
-// latest.
-func updateWithManager(ctx context.Context, current *Context, build string) error {
+// latest. A manager that cannot replace a running program gets the update
+// from a copy of the binary: the first call hands off, the copy upgrades.
+func updateWithManager(ctx context.Context, current *Context, build string, relocated handoff) error {
 	manager := current.Installation.Manager
 	switch {
 	case len(manager.Commands) == 0:
 		return errors.New(text.T("lifecycle.update.packaged", manager.Name))
-	case !manager.ReplacesRunning:
-		return errors.New(text.T("lifecycle.update.packaged_running", manager.Name, manager.CommandLine()))
+	case !manager.ReplacesRunning && relocated.parent == 0:
+		return handOff(current)
+	case relocated.parent != 0:
+		if err := process.WaitExit(relocated.parent, handoffExitTimeout); err != nil {
+			return text.Wrap(err, "lifecycle.update.handoff_wait", relocated.parent)
+		}
 	}
 	// The package scripts restart an installed service themselves.
 	service, err := current.Supervisor()
