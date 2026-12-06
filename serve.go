@@ -4,12 +4,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/TheSlopMachine/lifecycle/instance"
+	"github.com/TheSlopMachine/lifecycle/packaging"
 	"github.com/TheSlopMachine/lifecycle/process"
 	"github.com/TheSlopMachine/lifecycle/text"
 )
-
-// launchedByFlag marks a server that `daemon start` launched.
-const launchedByFlag = "launched-by"
 
 func newServeCommand(program *Program) *cobra.Command {
 	var launchedBy string
@@ -21,14 +19,14 @@ func newServeCommand(program *Program) *cobra.Command {
 		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			mode := instance.ModeForeground
-			if launchedBy == string(instance.ModeDaemon) {
+			if launchedBy == packaging.LaunchedByDaemon {
 				mode = instance.ModeDaemon
 			}
 			return serve(ContextOf(command), command, mode)
 		},
 	}
-	command.Flags().StringVar(&launchedBy, launchedByFlag, "", "")
-	_ = command.Flags().MarkHidden(launchedByFlag)
+	command.Flags().StringVar(&launchedBy, packaging.LaunchedByFlag, "", "")
+	_ = command.Flags().MarkHidden(packaging.LaunchedByFlag)
 	return command
 }
 
@@ -64,6 +62,7 @@ func serve(current *Context, command *cobra.Command, mode instance.Mode) error {
 		Values:  current.Values(),
 		Mode:    mode,
 		Ready:   lock.MarkReady,
+		Updater: newUpdater(current, mode),
 	})
 	if releaseErr := lock.Release(); releaseErr != nil && serveErr == nil {
 		return releaseErr

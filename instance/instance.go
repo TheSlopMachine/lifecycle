@@ -21,6 +21,8 @@ const (
 	ModeForeground  Mode = "foreground"
 	ModeDaemon      Mode = "daemon"
 	ModeMaintenance Mode = "maintenance"
+	// ModeUpdateAgent holds the lock of the update agent, not of a server.
+	ModeUpdateAgent Mode = "update-agent"
 )
 
 // ErrHeld matches the error returned when another process holds the lock.
@@ -145,9 +147,10 @@ func (lock *Lock) Release() error {
 }
 
 // Probe reports whether a process holds the lock at path and who it is. A
-// missing file means nobody holds it.
+// missing file means nobody holds it. Probe only reads the file, so a
+// service user can probe the lock of a root process.
 func Probe(path string) (Info, bool, error) {
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	file, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Info{}, false, nil

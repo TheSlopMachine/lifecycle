@@ -131,9 +131,10 @@ type Program struct {
 }
 
 type Run struct {
-    Values configuration.Values
-    Mode   instance.Mode           // foreground or daemon
-    Ready  func(address string) error // marks the lock record ready
+    Values  configuration.Values
+    Mode    instance.Mode           // foreground or daemon
+    Ready   func(address string) error // marks the lock record ready
+    Updater *Updater                // update status and start for a dashboard (5.8)
 }
 
 type Command struct {
@@ -145,7 +146,8 @@ type Hooks struct {
     // InstanceLock names the lock file. Default: <state>/<name>.lock.
     InstanceLock func(configuration.Values) string
     // BeforeUpdate runs after the server stops and before the binary
-    // changes. It returns lines to print after a successful update.
+    // changes, as the owner of the configuration file. It returns lines
+    // to print after a successful update.
     BeforeUpdate func(context.Context, *Context) ([]string, error)
     // Status adds rows to `status`.
     Status func(context.Context, *Context, instance.Info) []status.Row
@@ -296,7 +298,7 @@ The framework owns `serve`:
 
 1. Resolve and migrate the configuration.
 2. Start the shutdown context: SIGINT and SIGTERM, and on Windows the stop event `Global\<name>-stop-<pid>`.
-3. On Windows, put the process into a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. A killed server takes its children along: Docker helpers, `wsl.exe`.
+3. On Windows, put the process into a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. A killed server takes its children along: Docker helpers, `wsl.exe`. Before it starts the update helper, the server clears the limit: the helper stops the server and must outlive it. Breakaway is no option, because a job around the server may forbid it.
 4. Take the instance lock.
 5. Call `Serve`. `run.Ready` writes the ready mark and the address into the lock record.
 6. Release the lock when `Serve` returns.
@@ -305,7 +307,7 @@ The framework owns `serve`:
 
 ### 5.7 Daemon and supervisors
 
-`daemon` moves as is: detached start of `<binary> serve --launched-by daemon`, lock wait, ready wait, log tail on a crash, Ctrl+C abort, stop with a kill after the timeout. Timeouts are `daemon.Options` with today's values. The daemon log sits in the state directory, named after the lock file without `.lock`: `hello.daemon.log`, `llm-router.dev.sqlite3.daemon.log`. Two instances never share it.
+`daemon` moves as is: detached start of `<binary> serve --launched-by daemon` (`packaging.ServiceArguments`), lock wait, ready wait, log tail on a crash, Ctrl+C abort, stop with a kill after the timeout. Timeouts are `daemon.Options` with today's values. The daemon log sits in the state directory, named after the lock file without `.lock`: `hello.daemon.log`, `llm-router.dev.sqlite3.daemon.log`. Two instances never share it.
 
 Supervisors are one interface with one file per kind:
 
@@ -325,9 +327,30 @@ type Supervisor interface {
 
 v0.1.0 has systemd, OpenRC and rc.d. NixOS wraps one and returns `ErrDeclarative` from `Enable` and `Disable`. launchd and the Windows service manager come later, each as one file.
 
+Package services run `serve --launched-by daemon` like `daemon start`. A supervised server is a daemon: the dashboard may update it. A server started in a terminal is a foreground one and refuses.
+
 ### 5.8 Update
 
 `update.Run` keeps today's flow: container refusal, development refusal, release download with checksum, staged binary check, swap with the previous binary kept, or the package manager upgrade. It adds the migration check of 5.3. `BeforeUpdate` runs after the server stops: llm-router copies its database there.
+
+**Order.** `update` stops the server, runs `BeforeUpdate`, replaces the binary, runs `config migrate` with the new binary and starts the server again. A service goes through its supervisor and needs root. A background server goes through `daemon`. A root process runs `BeforeUpdate` and `config migrate` as the owner of the configuration file. Package upgrades run without prompts: APT keeps changed configuration files, Zypper runs non-interactive.
+
+**From a dashboard.** `Run.Updater` serves a running server:
+
+```go
+func (*Updater) Status(context.Context) (UpdateStatus, error)
+func (*Updater) Start() (time.Time, error)
+func (*Updater) Last() (*UpdateResult, error)
+```
+
+- `Status` gives the current and latest version, the manager, a pending request, the last result and the reason an update is impossible: `container`, `development`, `no_command`, `updater_missing`, `foreground`, `needs_root`. The latest release is cached for 10 minutes. A failed check fills `LatestError` and leaves the rest of the status intact, so a server without internet still reports the last result. A failed check is cached for a minute, and one check takes at most 10 seconds, so a polling dashboard never waits on a blocked network or exhausts the rate limit.
+- `Start` refuses with `*UpdateBlockedError` or `ErrUpdatePending`. A request is pending until a result newer than it appears, for `UpdatePendingLifetime` (30 minutes) at most.
+- Without a supervisor, `Start` starts `update --requested` in the background. It logs to `<state>/<name>.update.log` and records the result in `<state>/<name>.update-result.json`.
+- With a supervisor, the server runs as the service user and cannot upgrade a package. `Start` writes the empty request file `<state>/<name>.update-request`. The root update agent `<binary> update-agent` acts on it.
+
+**Update agent.** A second service of the package runs `update-agent` as root and restarts it forever. The agent holds the lock `/run/<name>-update/agent.lock` (`/var/run` on FreeBSD), checks for the request file every second and deletes it without reading it. It runs `update`, writes `result.json` next to its lock and runs the installed binary in its own process (`exec`). It does the same when a package upgrade outside it replaces its binary, so package scripts never restart it. The pid stays, so the supervisor keeps tracking the agent, and the server never sees it missing during a restart delay.
+
+**Root and the service user.** The service user owns the configuration file, its directory and the state directory. Root reads the configuration file but never writes it: `BeforeUpdate` and `config migrate` run as its owner. Root removes the request file without reading it. In a directory another user may change, root acts only on a regular file with one link: a link there fails the command. APT runs with needrestart suspended, so it never restarts the agent during an upgrade.
 
 ### 5.9 Text
 
@@ -349,6 +372,8 @@ Names follow the llm-packages contract and need no setting. Package `packaging` 
 | systemd unit | `<name>.service` | `llm-router.service` |
 | OpenRC service, log | `<name>`, `/var/log/<name>/<name>.log` | unchanged |
 | rc.d service | name with `-` as `_` | `llm_router` |
+| Update agent: systemd, OpenRC, rc.d, OpenRC log | `<name>-updater.service`, `<name>-updater`, `<rc>_updater`, `/var/log/<name>-updater.log` | `llm-router-updater.service` |
+| Service and agent arguments | `serve --launched-by daemon`, `update-agent` | unchanged |
 | System directories | `/etc/<name>`, `/var/lib/<name>`, `/var/cache/<name>`, FreeBSD under `/usr/local/etc` and `/var/db` | unchanged |
 | Service user | `<name>` | unchanged |
 | Release asset | `<name>_<goos>_<goarch>.zip` with `checksums.txt` | unchanged |

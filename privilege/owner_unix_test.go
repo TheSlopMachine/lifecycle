@@ -53,6 +53,80 @@ func TestRunAsOwnerSwitchesToFileOwner(t *testing.T) {
 	}
 }
 
+func TestCommandAsOwnerRunsAsFileOwner(t *testing.T) {
+	if !IsRoot() {
+		t.Skip("needs root")
+	}
+	account, err := user.Lookup("nobody")
+	if err != nil {
+		t.Skipf("no user nobody: %v", err)
+	}
+	uid, _ := strconv.Atoi(account.Uid)
+	gid, _ := strconv.Atoi(account.Gid)
+	path := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(path, uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("sh", "-c", `echo "$(id -u) $(id -g) $HOME"`)
+	if err := CommandAsOwner(command, path); err != nil {
+		t.Fatalf("CommandAsOwner: %v", err)
+	}
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("command: %v", err)
+	}
+	if want := account.Uid + " " + account.Gid + " " + account.HomeDir + "\n"; string(output) != want {
+		t.Errorf("command ran as %q, want %q", output, want)
+	}
+	if !IsRoot() {
+		t.Error("the parent lost root")
+	}
+}
+
+// TestOwnerOfRefusesLinksInAForeignDirectory gives the directory to a user
+// other than root, as a package gives its configuration directory to the
+// service user, and puts links to another file there.
+func TestOwnerOfRefusesLinksInAForeignDirectory(t *testing.T) {
+	directory := t.TempDir()
+	if IsRoot() {
+		account, err := user.Lookup("nobody")
+		if err != nil {
+			t.Skipf("no user nobody: %v", err)
+		}
+		uid, _ := strconv.Atoi(account.Uid)
+		if err := os.Chown(directory, uid, -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(directory, "target")
+	if err := os.WriteFile(target, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symbolic := filepath.Join(directory, "symbolic.env")
+	if err := os.Symlink(target, symbolic); err != nil {
+		t.Fatal(err)
+	}
+	hard := filepath.Join(directory, "hard.env")
+	if err := os.Link(target, hard); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{symbolic, hard} {
+		if _, _, err := ownerOf(path); err == nil {
+			t.Errorf("ownerOf(%s) accepted a link", filepath.Base(path))
+		}
+	}
+	regular := filepath.Join(directory, "regular.env")
+	if err := os.WriteFile(regular, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ownerOf(regular); err != nil {
+		t.Errorf("ownerOf(regular.env) = %v", err)
+	}
+}
+
 func TestRunAsOwnerKeepsRootForRootFile(t *testing.T) {
 	if !IsRoot() {
 		t.Skip("needs root")

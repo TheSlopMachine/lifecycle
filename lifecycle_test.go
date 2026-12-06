@@ -75,9 +75,14 @@ func sampleProgram(build string) Program {
 			<-ctx.Done()
 			return nil
 		},
-		Hooks: Hooks{Status: func(context.Context, *Context, instance.Info) []StatusRow {
-			return []StatusRow{{Label: "probe", Value: "answering"}}
-		}},
+		Hooks: Hooks{
+			Status: func(context.Context, *Context, instance.Info) []StatusRow {
+				return []StatusRow{{Label: "probe", Value: "answering"}}
+			},
+			BeforeUpdate: func(context.Context, *Context) ([]string, error) {
+				return []string{"sample backup kept", "second note"}, nil
+			},
+		},
 	}
 }
 
@@ -323,8 +328,29 @@ func TestUpdateHandoffFlagsComeTogether(t *testing.T) {
 	}
 }
 
-func TestUpdateReplacesBinary(t *testing.T) {
-	box := newSandbox(t)
+// installTestBinary copies the test binary to a new directory as the
+// sample program and returns its path.
+func installTestBinary(t *testing.T) string {
+	t.Helper()
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(testBinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(t.TempDir(), packaging.BinaryName(sampleName, runtime.GOOS))
+	if err := os.WriteFile(executable, content, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return executable
+}
+
+// releasesServer serves release v1.1.0 of the sample program: the test
+// binary in an archive, with its checksum.
+func releasesServer(t *testing.T) *httptest.Server {
+	t.Helper()
 	testBinary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -334,10 +360,6 @@ func TestUpdateReplacesBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	binaryName := packaging.BinaryName(sampleName, runtime.GOOS)
-	executable := filepath.Join(t.TempDir(), binaryName)
-	if err := os.WriteFile(executable, content, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	assetName := packaging.AssetName(sampleName, runtime.GOOS, runtime.GOARCH)
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
@@ -367,7 +389,15 @@ func TestUpdateReplacesBinary(t *testing.T) {
 			http.NotFound(writer, request)
 		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestUpdateReplacesBinary(t *testing.T) {
+	box := newSandbox(t)
+	executable := installTestBinary(t)
+	binaryName := filepath.Base(executable)
+	server := releasesServer(t)
 	if err := os.MkdirAll(filepath.Dir(box.configurationFile()), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +415,7 @@ func TestUpdateReplacesBinary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("update: %v\n%s", err, output)
 	}
-	if !strings.Contains(string(output), "updated 1.0.0 -> 1.1") {
+	if !strings.Contains(string(output), "updated 1.0 -> 1.1\n") {
 		t.Errorf("update output = %s", output)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(executable), strings.Replace(binaryName, sampleName, sampleName+".prev", 1))); err != nil {

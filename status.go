@@ -33,7 +33,7 @@ func runStatus(command *cobra.Command, current *Context, full bool) error {
 	if err != nil {
 		return err
 	}
-	service, err := serviceStatus(current)
+	service, supervised, err := serviceStatus(current)
 	if err != nil {
 		return err
 	}
@@ -44,6 +44,17 @@ func runStatus(command *cobra.Command, current *Context, full bool) error {
 	row("lifecycle.status.label.installed", installationLabel(current.Installation))
 	if service != "" {
 		row("lifecycle.status.label.service", service)
+	}
+	if supervised {
+		agentRuns, err := updateAgentRuns(current)
+		if err != nil {
+			return err
+		}
+		agent := text.T("lifecycle.status.value.stopped")
+		if agentRuns {
+			agent = text.T("lifecycle.status.value.running")
+		}
+		row("lifecycle.status.label.updater", agent)
 	}
 	if !held {
 		row("lifecycle.status.label.status", text.T("lifecycle.status.value.stopped"))
@@ -86,26 +97,27 @@ func installationLabel(found installation.Installation) string {
 }
 
 // serviceStatus returns the status line of the package service, or empty
-// when the instance has no service.
-func serviceStatus(current *Context) (string, error) {
+// when the instance has no service. Supervised reports a running service
+// manager, which also runs the update agent.
+func serviceStatus(current *Context) (line string, supervised bool, err error) {
 	service, err := current.Supervisor()
 	var notRunning *supervisor.ManagerNotRunningError
 	switch {
 	case errors.As(err, &notRunning):
-		return text.T("lifecycle.status.value.manager_down", notRunning.Kind), nil
+		return text.T("lifecycle.status.value.manager_down", notRunning.Kind), false, nil
 	case err != nil:
-		return "", err
+		return "", false, err
 	case service == nil:
-		return "", nil
+		return "", false, nil
 	}
 	enabled, err := service.Enabled()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if enabled {
-		return text.T("lifecycle.status.value.service_enabled", service.Kind()), nil
+		return text.T("lifecycle.status.value.service_enabled", service.Kind()), true, nil
 	}
-	return text.T("lifecycle.status.value.service_disabled", service.Kind()), nil
+	return text.T("lifecycle.status.value.service_disabled", service.Kind()), true, nil
 }
 
 // FormatDuration renders an uptime in the two largest units: 3d4h, 2h13m,

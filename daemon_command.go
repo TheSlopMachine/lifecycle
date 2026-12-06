@@ -9,7 +9,7 @@ import (
 
 	"github.com/TheSlopMachine/lifecycle/daemon"
 	"github.com/TheSlopMachine/lifecycle/directories"
-	"github.com/TheSlopMachine/lifecycle/instance"
+	"github.com/TheSlopMachine/lifecycle/packaging"
 	"github.com/TheSlopMachine/lifecycle/supervisor"
 	"github.com/TheSlopMachine/lifecycle/text"
 )
@@ -100,7 +100,7 @@ func (current *Context) background(executable string) (daemon.Daemon, error) {
 	return daemon.Daemon{
 		Name:       current.Program.Name,
 		Executable: executable,
-		Arguments:  []string{"serve", "--" + launchedByFlag, string(instance.ModeDaemon)},
+		Arguments:  packaging.ServiceArguments,
 		LockPath:   lockPath,
 		LogPath:    daemon.LogPath(state, lockPath),
 		Output:     current.Output,

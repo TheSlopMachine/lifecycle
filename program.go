@@ -51,6 +51,8 @@ type Run struct {
 	// Ready marks the instance ready and records the address it listens
 	// on. `daemon start` returns once it is called.
 	Ready func(address string) error
+	// Updater reports and starts updates of the running server.
+	Updater *Updater
 }
 
 // StatusRow is one line of `status`.
@@ -66,7 +68,8 @@ type Hooks struct {
 	InstanceLock func(configuration.Values) string
 	// BeforeUpdate runs after the server stops and before the binary or
 	// the package changes. The returned lines are printed after a
-	// successful update.
+	// successful update. An update that runs as root runs the hook as the
+	// owner of the configuration file, in `update --before-update`.
 	BeforeUpdate func(context.Context, *Context) ([]string, error)
 	// Status adds rows to `status` while the server runs.
 	Status func(context.Context, *Context, instance.Info) []StatusRow

@@ -15,6 +15,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// Replace is not possible on Windows: a process cannot run another
+// executable in its place.
+func Replace(executable string) error {
+	return fmt.Errorf("run %s in this process: %w", executable, errors.ErrUnsupported)
+}
+
 // WaitExit blocks until process pid ends. A pid that does not exist counts
 // as ended. A process still running after timeout returns ErrWaitTimeout.
 func WaitExit(pid int, timeout time.Duration) error {
@@ -123,6 +129,10 @@ func ShutdownContext(parent context.Context, name string) (context.Context, cont
 	return ctx, release, nil
 }
 
+// childrenJob is the job object of ContainChildren. It stays open until the
+// process exits.
+var childrenJob windows.Handle
+
 // ContainChildren puts the process into a job object that kills every
 // process in it when the last handle closes. The process holds that handle
 // until it exits, so a killed server takes its children along.
@@ -131,19 +141,43 @@ func ContainChildren() error {
 	if err != nil {
 		return fmt.Errorf("create job object: %w", err)
 	}
-	information := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{
-		BasicLimitInformation: windows.JOBOBJECT_BASIC_LIMIT_INFORMATION{
-			LimitFlags: windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-		},
-	}
-	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&information)), uint32(unsafe.Sizeof(information))); err != nil {
+	if err := killOnJobClose(job, true); err != nil {
 		windows.CloseHandle(job)
-		return fmt.Errorf("limit job object: %w", err)
+		return err
 	}
 	if err := windows.AssignProcessToJobObject(job, windows.CurrentProcess()); err != nil {
 		windows.CloseHandle(job)
 		return fmt.Errorf("join job object: %w", err)
+	}
+	childrenJob = job
+	return nil
+}
+
+// ReleaseChildren lets the children of the process outlive it: the update
+// helper stops the server that starts it. Breaking away from the job is no
+// option, because a job around the server may forbid breakaway. The
+// returned restore puts the kill limit back when the child failed to start.
+// Without ContainChildren there is nothing to release.
+func ReleaseChildren() (restore func() error, err error) {
+	if childrenJob == 0 {
+		return func() error { return nil }, nil
+	}
+	if err := killOnJobClose(childrenJob, false); err != nil {
+		return nil, err
+	}
+	return func() error { return killOnJobClose(childrenJob, true) }, nil
+}
+
+// killOnJobClose sets or clears the limit that kills the processes of job
+// when its last handle closes.
+func killOnJobClose(job windows.Handle, kill bool) error {
+	var information windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	if kill {
+		information.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	}
+	if _, err := windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&information)), uint32(unsafe.Sizeof(information))); err != nil {
+		return fmt.Errorf("limit job object: %w", err)
 	}
 	return nil
 }

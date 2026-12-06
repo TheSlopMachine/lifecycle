@@ -35,7 +35,17 @@ type Manager struct {
 	// runs. Scoop does not: it skips an app with a running process, and the
 	// update command is one.
 	ReplacesRunning bool
+	// MovesBinary reports that the upgrade puts the binary in a new place:
+	// Scoop, Homebrew and Nix keep one directory per version behind a link
+	// or a shim in PATH. The other managers replace the file in place.
+	MovesBinary bool
+	// Environment holds variables the commands run with.
+	Environment []string
 }
+
+// aptOptions keep a configuration file that both the administrator and the
+// package changed, instead of asking on a terminal that may not exist.
+var aptOptions = []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
 
 // Program names what a manager upgrades.
 type Program struct {
@@ -72,22 +82,30 @@ func Named(name string, program Program, lookPath func(string) (string, error)) 
 	binary := program.Name
 	switch name {
 	case packaging.ManagerScoop:
-		return &Manager{Name: name, Commands: [][]string{{"scoop", "update"}, {"scoop", "update", binary}}}, nil
+		return &Manager{Name: name, Commands: [][]string{{"scoop", "update"}, {"scoop", "update", binary}}, MovesBinary: true}, nil
 	case packaging.ManagerHomebrew:
 		if program.HomebrewTap == "" {
 			return nil, fmt.Errorf("%s: the program names no Homebrew tap", name)
 		}
-		return &Manager{Name: name, Commands: [][]string{{"brew", "upgrade", program.HomebrewTap + "/" + binary}}, ReplacesRunning: true}, nil
+		return &Manager{Name: name, Commands: [][]string{{"brew", "upgrade", program.HomebrewTap + "/" + binary}}, ReplacesRunning: true, MovesBinary: true}, nil
 	case packaging.ManagerNix:
-		return &Manager{Name: name}, nil
+		return &Manager{Name: name, MovesBinary: true}, nil
 	case packaging.ManagerAPT:
-		return &Manager{Name: name, Commands: [][]string{{"apt-get", "update"}, {"apt-get", "install", "-y", "--only-upgrade", binary}}, Privileged: true, ReplacesRunning: true}, nil
+		return &Manager{
+			Name:            name,
+			Commands:        [][]string{{"apt-get", "update"}, slices.Concat([]string{"apt-get", "install", "-y"}, aptOptions, []string{"--only-upgrade", binary})},
+			Privileged:      true,
+			ReplacesRunning: true,
+			// needrestart would restart the update agent, and with it the
+			// apt-get that the agent runs.
+			Environment: []string{"DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_SUSPEND=1"},
+		}, nil
 	case packaging.ManagerDNFOrZypper:
 		switch {
 		case installed("dnf"):
 			return &Manager{Name: name, Commands: [][]string{{"dnf", "upgrade", "-y", "--refresh", binary}}, Privileged: true, ReplacesRunning: true}, nil
 		case installed("zypper"):
-			return &Manager{Name: name, Commands: [][]string{{"zypper", "refresh"}, {"zypper", "update", "-y", binary}}, Privileged: true, ReplacesRunning: true}, nil
+			return &Manager{Name: name, Commands: [][]string{{"zypper", "--non-interactive", "refresh"}, {"zypper", "--non-interactive", "update", binary}}, Privileged: true, ReplacesRunning: true}, nil
 		}
 		return nil, fmt.Errorf("package manager %q: neither dnf nor zypper is installed", name)
 	case packaging.ManagerAPK:
@@ -115,7 +133,8 @@ type Terminal struct {
 }
 
 // Upgrade runs the commands on the terminal. A privileged manager runs
-// through sudo or doas unless the process is root.
+// through sudo or doas unless the process is root. The environment passes
+// through env, which sudo and doas do not reset.
 func (manager Manager) Upgrade(ctx context.Context, terminal Terminal) error {
 	var elevation []string
 	if manager.Privileged && !privilege.IsRoot() {
@@ -134,8 +153,12 @@ func (manager Manager) Upgrade(ctx context.Context, terminal Terminal) error {
 }
 
 func (manager Manager) upgrade(ctx context.Context, elevation []string, run func(context.Context, []string) error) error {
+	prefix := elevation
+	if len(manager.Environment) > 0 {
+		prefix = slices.Concat(elevation, []string{"env"}, manager.Environment)
+	}
 	for _, command := range manager.Commands {
-		if err := run(ctx, slices.Concat(elevation, command)); err != nil {
+		if err := run(ctx, slices.Concat(prefix, command)); err != nil {
 			return fmt.Errorf("%s: %w", strings.Join(command, " "), err)
 		}
 	}

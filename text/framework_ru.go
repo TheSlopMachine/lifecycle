@@ -95,6 +95,7 @@ Lock-файл хранит данные о запущенном процессе
 Код выхода 3 означает, что сервер не запущен.`,
 	"lifecycle.status.label.installed":        "установка",
 	"lifecycle.status.label.service":          "сервис",
+	"lifecycle.status.label.updater":          "обновление",
 	"lifecycle.status.label.status":           "статус",
 	"lifecycle.status.label.mode":             "режим",
 	"lifecycle.status.label.pid":              "pid",
@@ -164,7 +165,8 @@ Lock-файл хранит данные о запущенном процессе
 его. Контейнеры на месте не обновляются: возьми новый образ.
 
 Установка из пакета обновляется через её пакетный менеджер, с sudo или
-doas, если нужен root. Сервис из пакета перезапускается сам.
+doas, если нужен root. Сервис из пакета останавливается перед
+обновлением и запускается после него; такое обновление идёт от root.
 Scoop не заменяет работающую программу, поэтому update продолжается из
 копии в фоне и пишет вывод в журнал обновления.`,
 	"lifecycle.update.flag.check":          "только сообщить, есть ли обновление",
@@ -200,4 +202,14 @@ Scoop не заменяет работающую программу, поэто�
 	"lifecycle.update.binary_report":       "новый бинарь сообщает %q вместо версии",
 	"lifecycle.update.binary_version":      "новый бинарь сообщает %s, ожидалась версия %s",
 	"lifecycle.update.configuration_check": "новый бинарь не может перенести файл конфигурации; ничего не заменено:\n%s",
+	"lifecycle.update.service_root":        "сервис из пакета обновляется от root: запусти sudo %s update",
+	"lifecycle.update.blocked":             "сервер не может обновить себя: %s",
+
+	"lifecycle.agent.short":      "Обновить пакет по запросу его сервиса",
+	"lifecycle.agent.root":       "update-agent работает от root",
+	"lifecycle.agent.no_service": "update-agent работает рядом с сервисом пакета; %s не относится ни к одному",
+	"lifecycle.agent.waiting":    "жду запросов на обновление: %s",
+	"lifecycle.agent.requested":  "запрошено обновление",
+	"lifecycle.agent.replaced":   "бинарник заменён",
+	"lifecycle.agent.restart":    "перезапускаю %s",
 }

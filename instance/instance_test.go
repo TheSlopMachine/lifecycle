@@ -59,6 +59,26 @@ func TestProbe(t *testing.T) {
 	}
 }
 
+// TestProbeReadsAReadOnlyFile probes a lock the prober may only read, as a
+// service user probes the lock of the root update agent.
+func TestProbeReadsAReadOnlyFile(t *testing.T) {
+	path := lockPath(t)
+	lock, err := Acquire(path, Info{Mode: ModeUpdateAgent})
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer lock.Release()
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	// Windows cannot delete a read-only file.
+	defer os.Chmod(path, 0o600)
+	info, held, err := Probe(path)
+	if err != nil || !held || info.Mode != ModeUpdateAgent {
+		t.Fatalf("Probe of a read-only lock = %+v, held %v, err %v", info, held, err)
+	}
+}
+
 func TestProbeDoesNotBlockAcquire(t *testing.T) {
 	path := lockPath(t)
 	if err := os.WriteFile(path, nil, 0o600); err != nil {

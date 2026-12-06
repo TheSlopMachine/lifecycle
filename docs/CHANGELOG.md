@@ -1,5 +1,17 @@
 # Changelog
 
+## Done (2026-12-06, v0.2.0)
+
+- Added `Run.Updater`: a server shows the update status and starts an update from its dashboard.
+- Added the `update-agent` command. A package service runs it as root, so a dashboard updates a package install.
+- Added the updater row to `status`.
+- Added the update agent names and `ServiceArguments` to `packaging`. Package services now run `serve --launched-by daemon` and count as daemons.
+- Changed `update` to stop the server before the upgrade and start it after the migration, through the supervisor for a service.
+- Changed `update` as root to run `BeforeUpdate` and `config migrate` as the owner of the configuration file.
+- Fixed APT and Zypper upgrades stopping at a prompt: APT keeps changed configuration files, Zypper runs non-interactive. APT runs with needrestart suspended.
+- Fixed root following a link that the service user put in place of the configuration file. Root commands now refuse such a link.
+- Fixed `instance.Probe` failing on a lock file the process may only read.
+
 ## Done (2026-12-06, v0.1.2)
 
 - Fixed `update` of a Scoop install: it refused with "does not update a running program", because the update command is that program. It copies the binary to the state directory and continues from the copy, detached with a hidden console. The copy waits for the command to exit, runs Scoop, migrates the configuration, restarts the server and writes the update log `<program>.update.log` in the state directory.

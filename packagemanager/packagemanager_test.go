@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/TheSlopMachine/lifecycle/packaging"
@@ -32,7 +33,7 @@ func TestNamedKnowsEveryMarker(t *testing.T) {
 	}{
 		{"Scoop", "scoop update && scoop update llm-router", false, false},
 		{"Homebrew", "brew upgrade theslopmachine/packages/llm-router", false, true},
-		{"APT", "apt-get update && apt-get install -y --only-upgrade llm-router", true, true},
+		{"APT", "apt-get update && apt-get install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --only-upgrade llm-router", true, true},
 		{"APK", "apk update && apk upgrade llm-router", true, true},
 		{"pkg", "pkg update && pkg upgrade -y llm-router", true, true},
 	}
@@ -69,7 +70,7 @@ func TestNamedPicksDnfBeforeZypper(t *testing.T) {
 		t.Errorf("with both = %+v, %v, want dnf", manager, err)
 	}
 	manager, err = Named("DNF or Zypper", router, lookPathOf("zypper"))
-	if err != nil || manager.CommandLine() != "zypper refresh && zypper update -y llm-router" {
+	if err != nil || manager.CommandLine() != "zypper --non-interactive refresh && zypper --non-interactive update llm-router" {
 		t.Errorf("with zypper only = %+v, %v, want zypper", manager, err)
 	}
 	if _, err := Named("DNF or Zypper", router, lookPathOf()); err == nil {
@@ -123,6 +124,41 @@ func TestUpgradeRunsCommandsInOrderBehindElevation(t *testing.T) {
 	want := [][]string{{"sudo", "apt-get", "update"}, {"sudo", "apt-get", "install", "llm-router"}}
 	if err != nil || !reflect.DeepEqual(ran, want) {
 		t.Errorf("ran %v, %v, want %v", ran, err, want)
+	}
+}
+
+func TestUpgradePassesTheEnvironment(t *testing.T) {
+	manager, err := Named("APT", router, lookPathOf())
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := []string{"env", "DEBIAN_FRONTEND=noninteractive", "NEEDRESTART_SUSPEND=1", "apt-get", "update"}
+	// Root runs without elevation and still needs the environment.
+	for _, elevation := range [][]string{{"sudo"}, nil} {
+		var ran [][]string
+		if err := manager.upgrade(context.Background(), elevation, func(_ context.Context, command []string) error {
+			ran = append(ran, command)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		want := slices.Concat(elevation, environment)
+		if len(ran) != 2 || !reflect.DeepEqual(ran[0], want) {
+			t.Errorf("elevation %v: ran %v, want first %v", elevation, ran, want)
+		}
+	}
+}
+
+func TestOnlyVersionedManagersMoveTheBinary(t *testing.T) {
+	for _, name := range packaging.Managers {
+		manager, err := Named(name, router, lookPathOf("dnf"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		moves := name == packaging.ManagerScoop || name == packaging.ManagerHomebrew || name == packaging.ManagerNix
+		if manager.MovesBinary != moves {
+			t.Errorf("%s MovesBinary = %v, want %v", name, manager.MovesBinary, moves)
+		}
 	}
 }
 

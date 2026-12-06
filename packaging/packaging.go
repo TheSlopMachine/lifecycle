@@ -39,9 +39,24 @@ func MarkerSubpath(name string) string {
 	return "share/" + name + "/package-manager"
 }
 
-// ServeArguments start the server of a program in the foreground, as a
-// service manager runs it.
+// LaunchedByFlag marks a server that a service manager or `daemon start`
+// launched. Its value LaunchedByDaemon makes the server a daemon.
+const (
+	LaunchedByFlag   = "launched-by"
+	LaunchedByDaemon = "daemon"
+)
+
+// ServiceArguments start the server under a service manager that lifecycle
+// controls: systemd, OpenRC, rc.d and NixOS. The server runs as a daemon.
+var ServiceArguments = []string{"serve", "--" + LaunchedByFlag, LaunchedByDaemon}
+
+// ServeArguments start the server in the foreground: Homebrew's launchd
+// service, which lifecycle does not control.
 var ServeArguments = []string{"serve"}
+
+// UpdaterArguments start the update agent of a package service. It runs as
+// root next to the service and upgrades the package when the server asks.
+var UpdaterArguments = []string{"update-agent"}
 
 // AssetName returns the release archive for a platform. The binary sits
 // at the archive root.
@@ -81,6 +96,28 @@ func OpenRCLogPath(name string) string {
 // RCService returns the FreeBSD rc.d service. rc.d names cannot hold "-".
 func RCService(name string) string {
 	return strings.ReplaceAll(name, "-", "_")
+}
+
+// UpdaterSystemdUnit returns the systemd unit of the update agent.
+func UpdaterSystemdUnit(name string) string {
+	return name + "-updater.service"
+}
+
+// UpdaterOpenRCService returns the OpenRC service of the update agent.
+func UpdaterOpenRCService(name string) string {
+	return name + "-updater"
+}
+
+// UpdaterOpenRCLogPath returns the file the OpenRC update agent writes its
+// output to. It sits outside the log directory of the service user, which
+// could replace it with a link.
+func UpdaterOpenRCLogPath(name string) string {
+	return "/var/log/" + name + "-updater.log"
+}
+
+// UpdaterRCService returns the FreeBSD rc.d service of the update agent.
+func UpdaterRCService(name string) string {
+	return RCService(name) + "_updater"
 }
 
 // ServiceUser returns the account the package service runs as.

@@ -59,8 +59,9 @@ func installedExecutable(command *cobra.Command) string {
 // package manager that cannot replace a running program, Scoop, also sees
 // the update command as one. The copy runs detached with a hidden console,
 // so it opens no window and survives a closed terminal. Its output goes to
-// the update log.
-func handOff(current *Context) error {
+// the update log. A requested update already writes that log, so the copy
+// adds to it and records the result.
+func handOff(current *Context, requested bool) error {
 	state, err := current.Layout().Directory(directories.State)
 	if err != nil {
 		return err
@@ -69,18 +70,26 @@ func handOff(current *Context) error {
 	if err := copyExecutable(current.Installation.Executable, helper); err != nil {
 		return text.Wrap(err, "lifecycle.update.handoff_copy", helper)
 	}
-	logPath, err := current.Layout().File(directories.State, current.Program.Name+".update.log")
+	logPath, err := updateLogPath(current)
 	if err != nil {
 		return err
 	}
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	logMode := os.O_TRUNC
+	if requested {
+		logMode = os.O_APPEND
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|logMode, 0o600)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", logPath, err)
 	}
 	defer logFile.Close()
-	child := exec.Command(helper, "update",
-		"--"+handoffParentFlag, strconv.Itoa(os.Getpid()),
-		"--"+handoffExecutableFlag, current.Installation.Executable)
+	arguments := []string{"update",
+		"--" + handoffParentFlag, strconv.Itoa(os.Getpid()),
+		"--" + handoffExecutableFlag, current.Installation.Executable}
+	if requested {
+		arguments = append(arguments, "--"+requestedFlag)
+	}
+	child := exec.Command(helper, arguments...)
 	child.Stdout = logFile
 	child.Stderr = logFile
 	child.SysProcAttr = process.DetachedAttributes()
@@ -92,6 +101,11 @@ func handOff(current *Context) error {
 	}
 	fmt.Fprintln(current.Output, text.T("lifecycle.update.handoff", current.Installation.Manager.Name, logPath))
 	return nil
+}
+
+// updateLogPath returns the log of an update that runs in the background.
+func updateLogPath(current *Context) (string, error) {
+	return current.Layout().File(directories.State, current.Program.Name+".update.log")
 }
 
 // copyExecutable writes the binary at source to target, replacing it. A

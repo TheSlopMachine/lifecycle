@@ -5,6 +5,7 @@ package process
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -52,4 +53,19 @@ func ShutdownContext(parent context.Context, name string) (context.Context, cont
 // killed leaves its children to their own stop paths.
 func ContainChildren() error {
 	return nil
+}
+
+// Replace runs executable in this process with the arguments and the
+// environment of this process. It returns only when that fails. The
+// process keeps its pid, so a supervisor keeps tracking it.
+func Replace(executable string) error {
+	if err := syscall.Exec(executable, os.Args, os.Environ()); err != nil {
+		return fmt.Errorf("run %s: %w", executable, err)
+	}
+	return nil
+}
+
+// ReleaseChildren has nothing to release outside Windows.
+func ReleaseChildren() (restore func() error, err error) {
+	return func() error { return nil }, nil
 }

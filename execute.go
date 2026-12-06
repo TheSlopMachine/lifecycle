@@ -82,8 +82,11 @@ const (
 
 	// rootService keeps root when a supervisor runs the instance.
 	rootService = "service"
-	// rootPackageManager keeps root when the package manager needs it.
+	// rootPackageManager keeps root when the package manager or a package
+	// service needs it.
 	rootPackageManager = "package-manager"
+	// rootAgent requires root: the update agent.
+	rootAgent = "agent"
 )
 
 func newRoot(program *Program, input io.Reader, output, errorOutput io.Writer) *cobra.Command {
@@ -112,6 +115,7 @@ func newRoot(program *Program, input io.Reader, output, errorOutput io.Writer) *
 		newConfigurationCommand(program),
 		newStatusCommand(program),
 		newUpdateCommand(program),
+		newUpdateAgentCommand(program),
 		newVersionCommand(program),
 	)
 	for _, extra := range program.Commands {
@@ -200,26 +204,49 @@ func prepare(program *Program, command *cobra.Command) error {
 func dropPrivilege(program *Program, command *cobra.Command, current *Context, probe *configuration.Resolved) error {
 	switch annotation(command, annotationRoot) {
 	case rootService:
-		if probe.Scope() != directories.ScopeSystem {
-			break
-		}
-		found, err := supervisor.Detect(supervisor.Request{Name: program.Name})
-		var notRunning *supervisor.ManagerNotRunningError
-		switch {
-		case errors.As(err, &notRunning):
-			return errors.New(text.T("lifecycle.daemon.manager_down", notRunning.Kind, program.Name))
-		case errors.Is(err, supervisor.ErrNoService):
-		case err != nil:
+		supervised, err := supervisedSystemInstance(program, probe)
+		if err != nil || supervised {
 			return err
-		case found != nil:
-			return nil
 		}
 	case rootPackageManager:
 		if manager := current.Installation.Manager; manager != nil && manager.Privileged {
 			return nil
 		}
+		// The update stops and starts a package service through its
+		// supervisor. A container refuses the update later.
+		if current.Installation.Kind == installation.KindContainer {
+			break
+		}
+		supervised, err := supervisedSystemInstance(program, probe)
+		if err != nil || supervised {
+			return err
+		}
+	case rootAgent:
+		if !privilege.IsRoot() {
+			return errors.New(text.T("lifecycle.agent.root"))
+		}
+		return nil
 	}
 	return privilege.RunAsOwner(probe.Path)
+}
+
+// supervisedSystemInstance reports whether a supervisor runs the instance
+// of a system configuration file.
+func supervisedSystemInstance(program *Program, probe *configuration.Resolved) (bool, error) {
+	if probe.Scope() != directories.ScopeSystem {
+		return false, nil
+	}
+	found, err := supervisor.Detect(supervisor.Request{Name: program.Name})
+	var notRunning *supervisor.ManagerNotRunningError
+	switch {
+	case errors.As(err, &notRunning):
+		return false, errors.New(text.T("lifecycle.daemon.manager_down", notRunning.Kind, program.Name))
+	case errors.Is(err, supervisor.ErrNoService):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return found != nil, nil
 }
 
 // localizeBuiltIns translates what cobra creates itself: the help and

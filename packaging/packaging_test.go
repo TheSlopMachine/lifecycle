@@ -2,6 +2,7 @@ package packaging
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -11,6 +12,11 @@ func TestNames(t *testing.T) {
 		"OpenRC service": {OpenRCService("llm-router"), "llm-router"},
 		"OpenRC log":     {OpenRCLogPath("llm-router"), "/var/log/llm-router/llm-router.log"},
 		"rc.d service":   {RCService("llm-router"), "llm_router"},
+		"updater unit":   {UpdaterSystemdUnit("llm-router"), "llm-router-updater.service"},
+		"updater OpenRC": {UpdaterOpenRCService("llm-router"), "llm-router-updater"},
+		"updater log":    {UpdaterOpenRCLogPath("llm-router"), "/var/log/llm-router-updater.log"},
+		"updater rc.d":   {UpdaterRCService("llm-router"), "llm_router_updater"},
+		"service flags":  {strings.Join(ServiceArguments, " "), "serve --launched-by daemon"},
 		"service user":   {ServiceUser("llm-router"), "llm-router"},
 		"asset":          {AssetName("llm-router", "linux", "arm64"), "llm-router_linux_arm64.zip"},
 		"version line":   {VersionLinePrefix("llm-router"), "llm-router version "},

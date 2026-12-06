@@ -95,6 +95,7 @@ uptime, address and version.
 Exit code 3 means the server is not running.`,
 	"lifecycle.status.label.installed":        "installed",
 	"lifecycle.status.label.service":          "service",
+	"lifecycle.status.label.updater":          "updater",
 	"lifecycle.status.label.status":           "status",
 	"lifecycle.status.label.mode":             "mode",
 	"lifecycle.status.label.pid":              "pid",
@@ -164,9 +165,10 @@ binary. A server running in the foreground blocks the update: stop it
 first. Containers are not updated in place: pull a new image.
 
 A package install is updated through its package manager, with sudo or
-doas when it needs root. A service from the package restarts itself.
-Scoop cannot replace a running program, so update continues from a copy
-in the background and writes its output to the update log.`,
+doas when it needs root. A service from the package stops before the
+upgrade and starts after it; that update runs as root. Scoop cannot
+replace a running program, so update continues from a copy in the
+background and writes its output to the update log.`,
 	"lifecycle.update.flag.check":          "only report whether an update exists",
 	"lifecycle.update.flag.force":          "allow a downgrade, a reinstall or an update of a development build",
 	"lifecycle.update.container":           "update is disabled in containers: pull a new image instead",
@@ -200,4 +202,14 @@ in the background and writes its output to the update log.`,
 	"lifecycle.update.binary_report":       "the new binary reports %q instead of a version",
 	"lifecycle.update.binary_version":      "the new binary reports %s, want version %s",
 	"lifecycle.update.configuration_check": "the new binary cannot migrate the configuration file; nothing is replaced:\n%s",
+	"lifecycle.update.service_root":        "a package service updates as root: run sudo %s update",
+	"lifecycle.update.blocked":             "the server cannot update itself: %s",
+
+	"lifecycle.agent.short":      "Update the package when its service asks",
+	"lifecycle.agent.root":       "update-agent runs as root",
+	"lifecycle.agent.no_service": "update-agent runs next to a package service; %s belongs to none",
+	"lifecycle.agent.waiting":    "waiting for update requests: %s",
+	"lifecycle.agent.requested":  "update requested",
+	"lifecycle.agent.replaced":   "the binary was replaced",
+	"lifecycle.agent.restart":    "starting %s again",
 }
