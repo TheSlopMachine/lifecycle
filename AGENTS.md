@@ -40,10 +40,12 @@ Every change ends with `make go-vet`, `make go-test` and `make go-fmt-check` cle
 
 ## 4. Git
 
-Read-only git is allowed. Commit only when instructed. Never push, tag, reset or amend. Commits carry no AI attribution.
+Read-only git is allowed. Commit only when instructed. Commits carry no AI attribution. Never reset or amend.
+
+Push and tag only under section 4.4 of `../llm-router/AGENTS.md`. Its section 14.1 holds the release order across lifecycle, llm-router and llm-packages.
 
 ## 5. Compatibility
 
 - A released configuration migration is frozen: never edited, never reused, never removed.
 - The lock record, the stop event name, the package marker and the service names are contracts with running processes and with llm-packages. A change to one is a breaking change.
-- Versions follow semver. The human publishes releases and creates tags. `docs/CHANGELOG.md` keeps one unreleased entry at the top: `## Done (YYYY-MM-DD, vX.Y.Z)`, the latest tag bumped by the highest level among its items.
+- Versions follow semver. `docs/CHANGELOG.md` keeps one unreleased entry at the top: `## Done (YYYY-MM-DD, vX.Y.Z)`, the latest tag bumped by the highest level among its items.
