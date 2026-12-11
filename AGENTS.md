@@ -42,7 +42,7 @@ Every change ends with `make go-vet`, `make go-test` and `make go-fmt-check` cle
 
 Read-only git is allowed. Commit only when instructed. Commits carry no AI attribution. Never reset or amend.
 
-Push and tag only under section 4.4 of `../llm-router/AGENTS.md`. Its section 14.1 holds the release order across lifecycle, llm-router and llm-packages.
+Push and tag only under `../llm-router/.agents/skills/release-workflow/SKILL.md`. It holds the approval gate, failed-release recovery, and the release order across lifecycle, llm-router and llm-packages.
 
 ## 5. Compatibility
 
