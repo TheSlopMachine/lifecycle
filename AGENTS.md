@@ -35,8 +35,10 @@ Use the `Makefile`:
 | `make go-test-race` | Tests with the race detector |
 | `make go-fmt`, `make go-fmt-check` | Apply or check `gofmt` |
 | `make go-tidy` | `go mod tidy` |
+| `make mutation-test` | Gremlins mutation tests (`MUTATION_PACKAGES=`, `MUTATION_DIFF=`) |
+| `make check-go` | `go-fmt-check`, `go-vet`, `go-test`, and `scripts` tests |
 
-Every change ends with `make go-vet`, `make go-test` and `make go-fmt-check` clean.
+Every change ends with `make check-go` clean.
 
 ## 4. Git
 
