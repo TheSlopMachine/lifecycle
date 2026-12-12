@@ -463,7 +463,7 @@ func releasesServer(t *testing.T) *httptest.Server {
 	sum := sha256.Sum256(archive.Bytes())
 	checksums := hex.EncodeToString(sum[:]) + "  dist/" + assetName + "\n"
 	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	server = httptest.NewUnstartedServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/repos/TheSlopMachine/" + sampleName + "/releases/latest":
 			fmt.Fprintf(writer, `{"tag_name":"v1.1.0","assets":[{"name":%q,"browser_download_url":%q},{"name":"checksums.txt","browser_download_url":%q}]}`,
@@ -476,6 +476,7 @@ func releasesServer(t *testing.T) *httptest.Server {
 			http.NotFound(writer, request)
 		}
 	}))
+	server.Start()
 	t.Cleanup(server.Close)
 	return server
 }
