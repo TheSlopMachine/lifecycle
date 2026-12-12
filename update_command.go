@@ -37,7 +37,7 @@ const (
 	// requestedFlag records the result for the dashboard: Updater.Start
 	// passes it.
 	requestedFlag = "requested"
-	// beforeUpdateFlag runs only the BeforeUpdate hook and prints its notes.
+	// beforeUpdateFlag runs only the Before hook and prints its notes.
 	// An update that runs as root runs the hook this way, as the owner of
 	// the configuration file.
 	beforeUpdateFlag = "before-update"
@@ -65,8 +65,8 @@ func newUpdateCommand(program *Program) *cobra.Command {
 	command := &cobra.Command{
 		Use:     "update",
 		Short:   text.T("lifecycle.update.short"),
-		Long:    text.T("lifecycle.update.long", program.Repository, program.Name),
-		Example: fmt.Sprintf("  %[1]s update --check\n  %[1]s update", program.Name),
+		Long:    updateLongText(program),
+		Example: fmt.Sprintf("  %[1]s update --check\n  %[1]s update", program.name),
 		GroupID: GroupMaintain,
 		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
@@ -93,17 +93,40 @@ func newUpdateCommand(program *Program) *cobra.Command {
 	return command
 }
 
+func updateLongText(program *Program) string {
+	var paragraphs []string
+	paragraphs = append(paragraphs, text.T("lifecycle.update.long", program.update.repository))
+	verify := text.T("lifecycle.update.long.verify", program.name)
+	if program.configuration != nil {
+		verify += " " + text.T("lifecycle.update.long.configuration")
+	}
+	paragraphs = append(paragraphs, verify)
+	if program.hasDaemon() {
+		paragraphs = append(paragraphs, text.T("lifecycle.update.long.daemon"))
+	} else if program.server != nil {
+		paragraphs = append(paragraphs, text.T("lifecycle.update.long.server"))
+	} else {
+		paragraphs = append(paragraphs, text.T("lifecycle.update.long.container"))
+	}
+	manager := text.T("lifecycle.update.long.manager")
+	if program.hasDaemon() {
+		manager += " " + text.T("lifecycle.update.long.manager_service")
+	}
+	paragraphs = append(paragraphs, manager)
+	return strings.Join(paragraphs, "\n\n")
+}
+
 // releaseClient returns the client of the releases of program.
 func releaseClient(program *Program) release.Client {
 	return release.Client{
-		Repository: program.Repository,
-		UserAgent:  program.Name + "-updater",
+		Repository: program.update.repository,
+		UserAgent:  program.name + "-updater",
 		APIBase:    releaseAPIBase,
 	}
 }
 
 func runUpdate(ctx context.Context, current *Context, options updateOptions) (updateReport, error) {
-	build := current.Program.Build.Version
+	build := current.Build.Version
 	report := updateReport{from: build}
 	if current.Installation.Kind == installation.KindContainer {
 		return report, errors.New(text.T("lifecycle.update.container"))
@@ -159,8 +182,8 @@ func runUpdate(ctx context.Context, current *Context, options updateOptions) (up
 
 // updateFromRelease replaces the binary with the one of a GitHub release.
 func updateFromRelease(ctx context.Context, current *Context, client release.Client, latest release.Release, latestVersion version.Version) (updateReport, error) {
-	report := updateReport{from: displayVersion(current.Program.Build.Version)}
-	name := current.Program.Name
+	report := updateReport{from: displayVersion(current.Build.Version)}
+	name := current.Name
 	executable := current.Installation.Executable
 	assetName := packaging.AssetName(name, runtime.GOOS, runtime.GOARCH)
 	assetURL, found := latest.Assets[assetName]
@@ -230,7 +253,7 @@ func updateFromRelease(ctx context.Context, current *Context, client release.Cli
 // latest. A manager that cannot replace a running program gets the update
 // from a copy of the binary: the first call hands off, the copy upgrades.
 func updateWithManager(ctx context.Context, current *Context, options updateOptions) (updateReport, error) {
-	build := current.Program.Build.Version
+	build := current.Build.Version
 	report := updateReport{from: displayVersion(build)}
 	manager := current.Installation.Manager
 	switch {
@@ -261,7 +284,7 @@ func updateWithManager(ctx context.Context, current *Context, options updateOpti
 	}
 	fmt.Fprintln(current.Output, text.T("lifecycle.update.via_manager", manager.Name, manager.CommandLine()))
 	upgradeErr := manager.Upgrade(ctx, packagemanager.Terminal{Input: current.Input, Output: current.Output, Errors: current.Errors})
-	if server.service == nil {
+	if server.service == nil && current.Configuration != nil {
 		// Root returns to the owner of the configuration before the server
 		// starts again. A supervisor needs root to start the service.
 		upgradeErr = errors.Join(upgradeErr, privilege.RunAsOwner(current.Configuration.Path))
@@ -295,9 +318,9 @@ func installedBinary(current *Context) (string, error) {
 	if manager == nil || !manager.MovesBinary {
 		return current.Installation.Executable, nil
 	}
-	binary, err := exec.LookPath(packaging.BinaryName(current.Program.Name, runtime.GOOS))
+	binary, err := exec.LookPath(packaging.BinaryName(current.Name, runtime.GOOS))
 	if err != nil {
-		return "", text.Wrap(err, "lifecycle.update.not_in_path", current.Program.Name)
+		return "", text.Wrap(err, "lifecycle.update.not_in_path", current.Name)
 	}
 	return binary, nil
 }
@@ -308,8 +331,10 @@ func finishUpdate(ctx context.Context, current *Context, binary string, notes []
 	for _, note := range notes {
 		fmt.Fprintln(current.Output, note)
 	}
-	if _, err := runBinary(ctx, current, binary, binaryRun{asOwner: true, timeout: stagedCheckTimeout}, "config", "migrate"); err != nil {
-		return text.Wrap(err, "lifecycle.update.migration_failed")
+	if current.Program.configuration != nil {
+		if _, err := runBinary(ctx, current, binary, binaryRun{asOwner: true, timeout: stagedCheckTimeout}, "config", "migrate"); err != nil {
+			return text.Wrap(err, "lifecycle.update.migration_failed")
+		}
 	}
 	if err := server.start(binary); err != nil {
 		return text.Wrap(err, "lifecycle.update.restart_failed")
@@ -317,15 +342,16 @@ func finishUpdate(ctx context.Context, current *Context, binary string, notes []
 	return nil
 }
 
-// beforeUpdate runs the BeforeUpdate hook. Root runs it in a child process
-// as the owner of the configuration file: the hook writes files of the
-// instance, and their owner controls the directories they sit in.
+// beforeUpdate runs the Before hook. Root runs it in a child process as
+// the owner of the configuration file when Configuration is enabled: the
+// hook writes files of the instance, and their owner controls the
+// directories they sit in.
 func beforeUpdate(ctx context.Context, current *Context) ([]string, error) {
-	hook := current.Program.Hooks.BeforeUpdate
+	hook := current.Program.update.before
 	if hook == nil {
 		return nil, nil
 	}
-	if !privilege.IsRoot() {
+	if !privilege.IsRoot() || current.Configuration == nil {
 		return hook(ctx, current)
 	}
 	output, err := runBinary(ctx, current, current.Installation.Executable, binaryRun{asOwner: true}, "update", "--"+beforeUpdateFlag)
@@ -338,10 +364,10 @@ func beforeUpdate(ctx context.Context, current *Context) ([]string, error) {
 	return strings.FieldsFunc(output.standard, func(character rune) bool { return character == '\n' }), nil
 }
 
-// printBeforeUpdateNotes runs the BeforeUpdate hook for beforeUpdate and
-// prints one note per line.
+// printBeforeUpdateNotes runs the Before hook for beforeUpdate and prints
+// one note per line.
 func printBeforeUpdateNotes(ctx context.Context, current *Context) error {
-	hook := current.Program.Hooks.BeforeUpdate
+	hook := current.Program.update.before
 	if hook == nil {
 		return nil
 	}
@@ -368,17 +394,31 @@ type serverControl struct {
 // serverControlFor inspects the server. A server in the foreground blocks
 // the update. A package service needs root to stop and start.
 func serverControlFor(current *Context) (serverControl, error) {
+	control := serverControl{current: current}
+	if current.Program.server == nil {
+		return control, nil
+	}
+	if !current.Program.hasDaemon() {
+		holder, held, err := current.Instance()
+		if err != nil {
+			return serverControl{}, err
+		}
+		if held {
+			return serverControl{}, errors.New(text.T("lifecycle.update.running", holder.Mode, holder.PID))
+		}
+		return control, nil
+	}
 	service, err := current.Supervisor()
 	if err != nil {
 		return serverControl{}, err
 	}
-	control := serverControl{current: current, service: service}
+	control.service = service
 	if service == nil {
 		control.running, err = backgroundServerRuns(current)
 		return control, err
 	}
 	if !privilege.IsRoot() {
-		return serverControl{}, errors.New(text.T("lifecycle.update.service_root", current.Program.Name))
+		return serverControl{}, errors.New(text.T("lifecycle.update.service_root", current.Name))
 	}
 	if control.running, err = service.Active(); err != nil || control.running {
 		return control, err
@@ -454,8 +494,10 @@ func verifyStagedBinary(ctx context.Context, current *Context, staging string, e
 	if reported != expected {
 		return errors.New(text.T("lifecycle.update.binary_version", reported, expected))
 	}
-	if output, err := runBinary(ctx, current, staging, binaryRun{timeout: stagedCheckTimeout}, "config", "migrate", "--check"); err != nil {
-		return errors.New(text.T("lifecycle.update.configuration_check", output.combined()))
+	if current.Program.configuration != nil {
+		if output, err := runBinary(ctx, current, staging, binaryRun{timeout: stagedCheckTimeout}, "config", "migrate", "--check"); err != nil {
+			return errors.New(text.T("lifecycle.update.configuration_check", output.combined()))
+		}
 	}
 	return nil
 }
@@ -468,7 +510,7 @@ func reportedVersion(ctx context.Context, current *Context, binary string) (vers
 	}
 	line, _, _ := strings.Cut(output.standard, "\n")
 	line = strings.TrimSpace(line)
-	reported, err := version.Parse(strings.TrimPrefix(line, packaging.VersionLinePrefix(current.Program.Name)))
+	reported, err := version.Parse(strings.TrimPrefix(line, packaging.VersionLinePrefix(current.Name)))
 	if err != nil {
 		return version.Version{}, text.Wrap(err, "lifecycle.update.binary_report", line)
 	}
@@ -504,7 +546,7 @@ func runBinary(ctx context.Context, current *Context, binary string, how binaryR
 	}
 	command := exec.CommandContext(ctx, binary, arguments...)
 	command.Env = os.Environ()
-	if how.asOwner {
+	if how.asOwner && current.Configuration != nil {
 		if err := privilege.CommandAsOwner(command, current.Configuration.Path); err != nil {
 			return binaryOutput{}, err
 		}

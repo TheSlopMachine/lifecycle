@@ -36,34 +36,42 @@ func (err *ExitError) Error() string { return err.Message }
 const notRunningExitCode = 3
 
 // Execute runs the program with the process arguments and exits.
-func Execute(program Program) {
-	os.Exit(Main(program, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+func (program *Program) Execute() {
+	os.Exit(program.Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 // Main runs the program with arguments and returns the exit code.
-func Main(program Program, arguments []string, input io.Reader, output, errorOutput io.Writer) int {
+func (program *Program) Main(arguments []string, input io.Reader, output, errorOutput io.Writer) int {
 	if err := program.Validate(); err != nil {
-		fmt.Fprintf(errorOutput, "%s: %v\n", program.Name, err)
+		name := "lifecycle"
+		if program != nil && program.name != "" {
+			name = program.name
+		}
+		fmt.Fprintf(errorOutput, "%s: %v\n", name, err)
 		return 1
 	}
-	if program.Text != nil {
-		text.Register(program.Text)
+	if len(program.catalogs) > 0 {
+		text.Register(program.catalogs...)
 	}
 	text.Use(text.Detect(program.prefix()+LanguageVariable, os.Getenv, text.SystemLocale()))
-	root := newRoot(&program, input, output, errorOutput)
+	root, err := newRoot(program, input, output, errorOutput)
+	if err != nil {
+		fmt.Fprintf(errorOutput, "%s: %v\n", program.name, err)
+		return 1
+	}
 	root.SetArgs(arguments)
-	err := root.ExecuteContext(context.Background())
+	err = root.ExecuteContext(context.Background())
 	if err == nil {
 		return 0
 	}
 	var exit *ExitError
 	if errors.As(err, &exit) {
 		if exit.Message != "" {
-			fmt.Fprintf(errorOutput, "%s: %s\n", program.Name, exit.Message)
+			fmt.Fprintf(errorOutput, "%s: %s\n", program.name, exit.Message)
 		}
 		return exit.Code
 	}
-	fmt.Fprintf(errorOutput, "%s: %v\n", program.Name, err)
+	fmt.Fprintf(errorOutput, "%s: %v\n", program.name, err)
 	return 1
 }
 
@@ -71,14 +79,6 @@ func Main(program Program, arguments []string, input io.Reader, output, errorOut
 const (
 	annotationContext = "lifecycle.context"
 	annotationRoot    = "lifecycle.root"
-
-	// contextNone reads nothing: help and completion.
-	contextNone = "none"
-	// contextInstallation detects the installation only: version.
-	contextInstallation = "installation"
-	// contextLenient resolves the configuration without validation or
-	// persisted migrations: the config commands, which show and fix it.
-	contextLenient = "lenient"
 
 	// rootService keeps root when a supervisor runs the instance.
 	rootService = "service"
@@ -89,15 +89,12 @@ const (
 	rootAgent = "agent"
 )
 
-func newRoot(program *Program, input io.Reader, output, errorOutput io.Writer) *cobra.Command {
+func newRoot(program *Program, input io.Reader, output, errorOutput io.Writer) (*cobra.Command, error) {
 	root := &cobra.Command{
-		Use:           program.Name,
-		Short:         text.T(program.Summary),
+		Use:           program.name,
+		Short:         text.T(program.summary),
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		PersistentPreRunE: func(command *cobra.Command, _ []string) error {
-			return prepare(program, command)
-		},
 	}
 	root.SetIn(input)
 	root.SetOut(output)
@@ -107,24 +104,66 @@ func newRoot(program *Program, input io.Reader, output, errorOutput io.Writer) *
 		&cobra.Group{ID: GroupConfigure, Title: text.T("lifecycle.group.configure")},
 		&cobra.Group{ID: GroupMaintain, Title: text.T("lifecycle.group.maintain")},
 	)
+	for _, group := range program.groups {
+		root.AddGroup(&cobra.Group{ID: group.id, Title: text.T(group.title)})
+	}
 	root.SetHelpCommandGroupID(GroupMaintain)
 	root.SetCompletionCommandGroupID(GroupMaintain)
-	root.AddCommand(
-		newServeCommand(program),
-		newDaemonCommand(program),
-		newConfigurationCommand(program),
-		newStatusCommand(program),
-		newUpdateCommand(program),
-		newUpdateAgentCommand(program),
-		newVersionCommand(program),
-	)
-	for _, extra := range program.Commands {
-		command := extra.New()
-		command.GroupID = extra.Group
+
+	if program.server != nil {
+		root.AddCommand(newServeCommand(program))
+	}
+	if program.hasDaemon() {
+		root.AddCommand(newDaemonCommand(program))
+	}
+	if program.configuration != nil {
+		root.AddCommand(newConfigurationCommand(program))
+	}
+	if program.server != nil {
+		root.AddCommand(newStatusCommand(program))
+	}
+	if program.update != nil {
+		root.AddCommand(newUpdateCommand(program))
+		if program.hasDaemon() {
+			root.AddCommand(newUpdateAgentCommand(program))
+		}
+	}
+	root.AddCommand(newVersionCommand(program))
+
+	for _, extra := range program.commands {
+		command := extra.newCommand()
+		if extra.group != "" {
+			command.GroupID = extra.group
+		}
+		if extra.preparation != PrepareFull {
+			annotatePreparation(command, extra.preparation)
+		}
 		root.AddCommand(command)
 	}
+
+	var customPreRun func(*cobra.Command, []string) error
+	if program.root != nil {
+		program.root.configure(root)
+		firstWord, _, _ := strings.Cut(strings.TrimSpace(root.Use), " ")
+		if firstWord != program.name {
+			return nil, fmt.Errorf("root command Use %q must start with program name %q", root.Use, program.name)
+		}
+		root.SilenceUsage = true
+		root.SilenceErrors = true
+		customPreRun = root.PersistentPreRunE
+	}
+	root.PersistentPreRunE = func(command *cobra.Command, arguments []string) error {
+		if err := prepare(program, command); err != nil {
+			return err
+		}
+		if customPreRun != nil && preparationMode(program, command) != PrepareNone {
+			return customPreRun(command, arguments)
+		}
+		return nil
+	}
+
 	localizeBuiltIns(root)
-	return root
+	return root, nil
 }
 
 // annotation returns the annotation of command or of its nearest parent.
@@ -145,57 +184,122 @@ func annotate(command *cobra.Command, key, value string) *cobra.Command {
 	return command
 }
 
-// prepare builds the Context: installation, then the configuration file,
-// then the privilege of the command, then the migrated values.
+func annotatePreparation(command *cobra.Command, mode Preparation) *cobra.Command {
+	return annotate(command, annotationContext, fmt.Sprintf("%d", mode))
+}
+
+// preparationMode returns the preparation mode of command. A root command's
+// mode applies only when the root command itself runs, never to subcommands.
+func preparationMode(program *Program, command *cobra.Command) Preparation {
+	root := command.Root()
+	if command == root {
+		if program.root != nil {
+			return program.root.preparation
+		}
+		return PrepareFull
+	}
+	for current := command; current != nil && current != root; current = current.Parent() {
+		if raw, found := current.Annotations[annotationContext]; found {
+			switch raw {
+			case "1":
+				return PrepareLenient
+			case "2":
+				return PrepareInstallation
+			case "3":
+				return PrepareNone
+			default:
+				return PrepareFull
+			}
+		}
+	}
+	return PrepareFull
+}
+
+// prepare builds the Context: installation, default layout, then
+// configuration file, privilege drop, and migrated values.
 func prepare(program *Program, command *cobra.Command) error {
-	mode := annotation(command, annotationContext)
-	if mode == contextNone {
+	mode := preparationMode(program, command)
+	if mode == PrepareNone {
 		return nil
 	}
+	build := program.resolvedBuild()
 	current := &Context{
 		Program: program,
+		Name:    program.name,
+		Build:   build,
 		Input:   command.InOrStdin(),
 		Output:  command.OutOrStdout(),
 		Errors:  command.ErrOrStderr(),
 	}
 	found, err := installation.Detect(installation.Request{
-		Program:      packagemanager.Program{Name: program.Name, HomebrewTap: program.HomebrewTap},
-		BuildVersion: program.Build.Version,
+		Program:      packagemanager.Program{Name: program.name, HomebrewTap: program.homebrewTap()},
+		BuildVersion: build.Version,
 		Executable:   installedExecutable(command),
 	})
 	if err != nil {
 		return err
 	}
 	current.Installation = found
-	if mode != contextInstallation {
-		request := configuration.Request{
-			Name:       program.Name,
-			Schema:     program.Settings,
-			Migrations: program.Migrations,
+
+	layout, err := defaultLayout(program, found)
+	if err != nil {
+		return err
+	}
+	current.layout = layout
+
+	if mode != PrepareInstallation {
+		if program.configuration != nil {
+			request := configuration.Request{
+				Name:       program.name,
+				Schema:     program.configuration.schema,
+				Migrations: program.configuration.migrations,
+			}
+			if found.Kind == installation.KindDevelopment {
+				request.DefaultProfile = directories.ProfileDevelopment
+			}
+			located := request
+			located.Lenient = true
+			probe, err := configuration.Resolve(located)
+			if err != nil {
+				return err
+			}
+			if err := dropPrivilege(program, command, current, probe); err != nil {
+				return err
+			}
+			request.Lenient = mode == PrepareLenient
+			request.Persist = mode != PrepareLenient
+			request.Warnings = current.Errors
+			resolved, err := configuration.Resolve(request)
+			if err != nil {
+				return err
+			}
+			current.Configuration = resolved
+			current.layout = resolved.Layout
+		} else if annotation(command, annotationRoot) == rootAgent && !privilege.IsRoot() {
+			return errors.New(text.T("lifecycle.agent.root"))
 		}
-		if found.Kind == installation.KindDevelopment {
-			request.DefaultProfile = directories.ProfileDevelopment
-		}
-		located := request
-		located.Lenient = true
-		probe, err := configuration.Resolve(located)
-		if err != nil {
-			return err
-		}
-		if err := dropPrivilege(program, command, current, probe); err != nil {
-			return err
-		}
-		request.Lenient = mode == contextLenient
-		request.Persist = mode != contextLenient
-		request.Warnings = current.Errors
-		resolved, err := configuration.Resolve(request)
-		if err != nil {
-			return err
-		}
-		current.Configuration = resolved
 	}
 	command.SetContext(withContext(command.Context(), current))
 	return nil
+}
+
+func defaultLayout(program *Program, found installation.Installation) (directories.Layout, error) {
+	profile := directories.ProfileProduction
+	if found.Kind == installation.KindDevelopment {
+		profile = directories.ProfileDevelopment
+	}
+	if raw := strings.TrimSpace(os.Getenv(program.prefix() + configuration.ProfileVariable)); raw != "" {
+		parsed, err := directories.ParseProfile(raw)
+		if err != nil {
+			return directories.Layout{}, fmt.Errorf("%s%s: %w", program.prefix(), configuration.ProfileVariable, err)
+		}
+		profile = parsed
+	}
+	return directories.Layout{
+		Name:    program.name,
+		Scope:   directories.ScopeUser,
+		Profile: profile,
+	}, nil
 }
 
 // dropPrivilege makes root act as the owner of the configuration file, so
@@ -217,9 +321,11 @@ func dropPrivilege(program *Program, command *cobra.Command, current *Context, p
 		if current.Installation.Kind == installation.KindContainer {
 			break
 		}
-		supervised, err := supervisedSystemInstance(program, probe)
-		if err != nil || supervised {
-			return err
+		if program.hasDaemon() {
+			supervised, err := supervisedSystemInstance(program, probe)
+			if err != nil || supervised {
+				return err
+			}
 		}
 	case rootAgent:
 		if !privilege.IsRoot() {
@@ -233,14 +339,14 @@ func dropPrivilege(program *Program, command *cobra.Command, current *Context, p
 // supervisedSystemInstance reports whether a supervisor runs the instance
 // of a system configuration file.
 func supervisedSystemInstance(program *Program, probe *configuration.Resolved) (bool, error) {
-	if probe.Scope() != directories.ScopeSystem {
+	if !program.hasDaemon() || probe.Scope() != directories.ScopeSystem {
 		return false, nil
 	}
-	found, err := supervisor.Detect(supervisor.Request{Name: program.Name})
+	found, err := supervisor.Detect(supervisor.Request{Name: program.name})
 	var notRunning *supervisor.ManagerNotRunningError
 	switch {
 	case errors.As(err, &notRunning):
-		return false, errors.New(text.T("lifecycle.daemon.manager_down", notRunning.Kind, program.Name))
+		return false, errors.New(text.T("lifecycle.daemon.manager_down", notRunning.Kind, program.name))
 	case errors.Is(err, supervisor.ErrNoService):
 		return false, nil
 	case err != nil:
@@ -259,12 +365,12 @@ func localizeBuiltIns(root *cobra.Command) {
 		switch command.Name() {
 		case "help":
 			command.Short = text.T("lifecycle.help.short")
-			annotate(command, annotationContext, contextNone)
+			annotatePreparation(command, PrepareNone)
 		case "completion":
 			command.Short = text.T("lifecycle.completion.short")
-			annotate(command, annotationContext, contextNone)
+			annotatePreparation(command, PrepareNone)
 		case cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
-			annotate(command, annotationContext, contextNone)
+			annotatePreparation(command, PrepareNone)
 		}
 	}
 	var visit func(command *cobra.Command)

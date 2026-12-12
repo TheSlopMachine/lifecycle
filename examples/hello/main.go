@@ -1,4 +1,4 @@
-// Command hello is the reference program of lifecycle: a small HTTP
+// Command hello is the reference server program of lifecycle: a small HTTP
 // server with typed settings, a configuration migration, its own text and
 // one command of its own.
 package main
@@ -59,32 +59,38 @@ var catalog = text.Catalog{
 	},
 }
 
-func program() lifecycle.Program {
-	return lifecycle.Program{
-		Name:        "hello",
-		Summary:     "hello.summary",
-		Repository:  "TheSlopMachine/lifecycle",
-		HomebrewTap: "theslopmachine/packages",
-		Build:       lifecycle.Build{Version: Version, Commit: Commit, Time: BuildTime},
-		Settings:    settings,
-		Migrations:  migrations,
-		Text:        catalog,
-		Serve:       serve,
-		Commands:    []lifecycle.Command{{Group: lifecycle.GroupRun, New: newGreetCommand}},
-	}
+func program() *lifecycle.Program {
+	app := lifecycle.New("hello").
+		Build(lifecycle.Build{Version: Version, Commit: Commit, Time: BuildTime}).
+		Summary("hello.summary").
+		Text(catalog)
+
+	app.Configure(settings).
+		Migrations(migrations...)
+
+	app.Serve(serve).
+		Daemon()
+
+	app.Update("TheSlopMachine/lifecycle").
+		HomebrewTap("theslopmachine/packages")
+
+	app.Command(newGreetCommand).Group(lifecycle.GroupRun)
+
+	return app
 }
 
 func main() {
-	lifecycle.Execute(program())
+	program().Execute()
 }
 
 func serve(ctx context.Context, run lifecycle.Run) error {
-	address := configuration.JoinHostPort(host.From(run.Values), port.From(run.Values))
+	values := run.Values()
+	address := configuration.JoinHostPort(host.From(values), port.From(values))
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
 	}
-	word := greeting.From(run.Values)
+	word := greeting.From(values)
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			fmt.Fprintf(writer, "%s, %s\n", word, request.URL.Query().Get("name"))
@@ -117,10 +123,9 @@ func newGreetCommand() *cobra.Command {
 		Use:   "greet NAME",
 		Short: text.T("hello.greet.short"),
 		Args:  cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, arguments []string) error {
-			current := lifecycle.ContextOf(command)
+		RunE: lifecycle.Action(func(_ context.Context, current *lifecycle.Context, arguments []string) error {
 			fmt.Fprintf(current.Output, "%s, %s\n", greeting.From(current.Values()), arguments[0])
 			return nil
-		},
+		}),
 	}
 }

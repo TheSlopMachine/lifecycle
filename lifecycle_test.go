@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -18,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/TheSlopMachine/lifecycle/configuration"
 	"github.com/TheSlopMachine/lifecycle/instance"
 	"github.com/TheSlopMachine/lifecycle/packaging"
@@ -28,6 +31,7 @@ import (
 // the daemon starts it as "serve", update stages and runs a copy of it.
 const (
 	programVariable       = "LIFECYCLE_TEST_PROGRAM"
+	programKindVariable   = "LIFECYCLE_TEST_KIND"
 	versionVariable       = "LIFECYCLE_TEST_VERSION"
 	stagedVersionVariable = "LIFECYCLE_TEST_STAGED_VERSION"
 	releasesVariable      = "LIFECYCLE_TEST_RELEASES"
@@ -44,46 +48,64 @@ func TestMain(m *testing.M) {
 		if base := os.Getenv(releasesVariable); base != "" {
 			releaseAPIBase = base
 		}
-		os.Exit(Main(sampleProgram(build), os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+		program := sampleProgram(build)
+		if os.Getenv(programKindVariable) == "cli-update" {
+			program = cliUpdateProgram(build)
+		}
+		os.Exit(program.Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	os.Exit(m.Run())
 }
 
-func sampleProgram(build string) Program {
+func sampleProgram(build string) *Program {
 	settings := configuration.NewSchema()
 	port := configuration.Add(settings, configuration.Port("PORT", 8080))
-	return Program{
-		Name:       sampleName,
-		Summary:    "sample.summary",
-		Repository: "TheSlopMachine/" + sampleName,
-		Build:      Build{Version: build, Commit: "abc", Time: "now"},
-		Settings:   settings,
-		Migrations: []configuration.Migration{{Version: 1, Summary: "Prefix every key", Steps: []configuration.Step{configuration.AddPrefix()}}},
-		Text: text.Catalog{
+	app := New(sampleName).
+		Build(Build{Version: build, Commit: "abc", Time: "now"}).
+		Summary("sample.summary").
+		Text(text.Catalog{
 			text.English: {"sample.summary": "sample program"},
 			text.Russian: {"sample.summary": "пример программы"},
-		},
-		Serve: func(ctx context.Context, run Run) error {
-			listener, err := net.Listen("tcp", configuration.JoinHostPort("127.0.0.1", port.From(run.Values)))
-			if err != nil {
-				return err
-			}
-			defer listener.Close()
-			if err := run.Ready(listener.Addr().String()); err != nil {
-				return err
-			}
-			<-ctx.Done()
-			return nil
-		},
-		Hooks: Hooks{
-			Status: func(context.Context, *Context, instance.Info) []StatusRow {
-				return []StatusRow{{Label: "probe", Value: "answering"}}
-			},
-			BeforeUpdate: func(context.Context, *Context) ([]string, error) {
-				return []string{"sample backup kept", "second note"}, nil
-			},
-		},
-	}
+		})
+
+	app.Configure(settings).
+		Migrations(configuration.Migration{
+			Version: 1,
+			Summary: "Prefix every key",
+			Steps:   []configuration.Step{configuration.AddPrefix()},
+		})
+
+	app.Serve(func(ctx context.Context, run Run) error {
+		listener, err := net.Listen("tcp", configuration.JoinHostPort("127.0.0.1", port.From(run.Values())))
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
+		if err := run.Ready(listener.Addr().String()); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return nil
+	}).
+		Daemon().
+		Status(func(context.Context, *Context, instance.Info) []StatusRow {
+			return []StatusRow{{Label: "probe", Value: "answering"}}
+		})
+
+	app.Update("TheSlopMachine/" + sampleName).
+		Before(func(context.Context, *Context) ([]string, error) {
+			return []string{"sample backup kept", "second note"}, nil
+		})
+
+	return app
+}
+
+func cliUpdateProgram(build string) *Program {
+	app := New(sampleName).
+		Build(Build{Version: build, Commit: "abc", Time: "now"}).
+		Summary("cli update program")
+	app.Update("TheSlopMachine/" + sampleName)
+	return app
 }
 
 type sandbox struct {
@@ -113,10 +135,14 @@ type result struct {
 	code   int
 }
 
-func run(build string, arguments ...string) result {
+func runWith(program *Program, input string, arguments ...string) result {
 	var output, errorOutput bytes.Buffer
-	code := Main(sampleProgram(build), arguments, strings.NewReader(""), &output, &errorOutput)
+	code := program.Main(arguments, strings.NewReader(input), &output, &errorOutput)
 	return result{output: output.String(), errors: errorOutput.String(), code: code}
+}
+
+func run(build string, arguments ...string) result {
+	return runWith(sampleProgram(build), "", arguments...)
 }
 
 func freePort(t *testing.T) string {
@@ -130,18 +156,69 @@ func freePort(t *testing.T) string {
 }
 
 func TestValidateRejectsBrokenPrograms(t *testing.T) {
-	cases := map[string]func(*Program){
-		"name":       func(program *Program) { program.Name = "bad name" },
-		"repository": func(program *Program) { program.Repository = "nobody" },
-		"serve":      func(program *Program) { program.Serve = nil },
-		"settings":   func(program *Program) { program.Settings = nil },
-		"migrations": func(program *Program) { program.Migrations[0].Version = 2 },
-		"group":      func(program *Program) { program.Commands = []Command{{Group: "other"}} },
+	cases := map[string]func() *Program{
+		"name": func() *Program {
+			return New("bad name")
+		},
+		"repository": func() *Program {
+			app := New(sampleName)
+			app.Update("nobody")
+			return app
+		},
+		"serve": func() *Program {
+			app := New(sampleName)
+			app.Serve(nil)
+			return app
+		},
+		"schema": func() *Program {
+			app := New(sampleName)
+			app.Configure(nil)
+			return app
+		},
+		"migrations": func() *Program {
+			app := New(sampleName)
+			app.Configure(configuration.NewSchema()).Migrations(configuration.Migration{Version: 2, Summary: "gap"})
+			return app
+		},
+		"group": func() *Program {
+			app := New(sampleName)
+			app.Command(func() *cobra.Command { return &cobra.Command{Use: "x"} }).Group("other")
+			return app
+		},
+		"duplicate configure": func() *Program {
+			app := New(sampleName)
+			app.Configure(configuration.NewSchema())
+			app.Configure(configuration.NewSchema())
+			return app
+		},
+		"duplicate serve": func() *Program {
+			app := New(sampleName)
+			noop := func(context.Context, Run) error { return nil }
+			app.Serve(noop)
+			app.Serve(noop)
+			return app
+		},
+		"duplicate update": func() *Program {
+			app := New(sampleName)
+			app.Update("a/b")
+			app.Update("a/c")
+			return app
+		},
+		"duplicate root": func() *Program {
+			app := New(sampleName)
+			app.Root(func(*cobra.Command) {})
+			app.Root(func(*cobra.Command) {})
+			return app
+		},
+		"nil feature": func() *Program {
+			return New(sampleName).Use(nil)
+		},
+		"broken catalog": func() *Program {
+			return New(sampleName).Text(text.Catalog{text.Russian: {"x": "y"}})
+		},
 	}
-	for name, breakProgram := range cases {
-		program := sampleProgram("1.0.0")
-		breakProgram(&program)
-		if err := program.Validate(); err == nil {
+	for name, build := range cases {
+		if err := build().Validate(); err == nil {
 			t.Errorf("%s: Validate succeeded", name)
 		}
 	}
@@ -150,8 +227,12 @@ func TestValidateRejectsBrokenPrograms(t *testing.T) {
 func TestVersion(t *testing.T) {
 	newSandbox(t)
 	got := run("1.0.0", "version")
-	if got.code != 0 || !strings.HasPrefix(got.output, "lifecycle-sample version 1.0.0\n") || !strings.Contains(got.output, "standalone binary") {
+	if got.code != 0 || !strings.HasPrefix(got.output, "lifecycle-sample version 1.0\n") || !strings.Contains(got.output, "standalone binary") {
 		t.Errorf("version = %+v", got)
+	}
+	got = run("1.2.3", "version")
+	if got.code != 0 || !strings.HasPrefix(got.output, "lifecycle-sample version 1.2.3\n") {
+		t.Errorf("version 1.2.3 = %+v", got)
 	}
 }
 
@@ -318,6 +399,12 @@ func TestUpdateHandsOffToACopy(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(state, handoffDirectory, binaryName)); err != nil {
 		t.Errorf("update helper missing: %v", err)
 	}
+	// Wait for the detached helper to release the log handle before TempDir cleanup on Windows.
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if os.Remove(logPath) == nil {
+			break
+		}
+	}
 }
 
 func TestUpdateHandoffFlagsComeTogether(t *testing.T) {
@@ -424,5 +511,234 @@ func TestUpdateReplacesBinary(t *testing.T) {
 	migrated, _ := os.ReadFile(box.configurationFile())
 	if !strings.Contains(string(migrated), "LIFECYCLE_SAMPLE_PORT=9002") {
 		t.Errorf("configuration after update = %q", migrated)
+	}
+}
+
+func TestMinimalCLIAndRootInvariants(t *testing.T) {
+	newSandbox(t)
+	app := New(sampleName).
+		Build(Build{Version: "1.0.0"}).
+		Summary("minimal cli")
+
+	var ranRoot bool
+	app.Root(func(command *cobra.Command) {
+		command.Use = sampleName + " [NAME]"
+		command.Args = cobra.MaximumNArgs(1)
+		command.RunE = Action(func(_ context.Context, current *Context, arguments []string) error {
+			ranRoot = true
+			if current.Configuration != nil {
+				t.Errorf("expected nil Configuration, got %+v", current.Configuration)
+			}
+			if _, err := current.LockPath(); !errors.Is(err, ErrNoServer) {
+				t.Errorf("LockPath without server = %v, want ErrNoServer", err)
+			}
+			if _, _, err := current.Instance(); !errors.Is(err, ErrNoServer) {
+				t.Errorf("Instance without server = %v, want ErrNoServer", err)
+			}
+			if layout := current.Layout(); layout.Name != sampleName {
+				t.Errorf("Layout.Name = %q", layout.Name)
+			}
+			name := "world"
+			if len(arguments) > 0 {
+				name = arguments[0]
+			}
+			fmt.Fprintf(current.Output, "hi %s\n", name)
+			return nil
+		})
+	}).Preparation(PrepareInstallation)
+
+	app.Command(func() *cobra.Command {
+		return &cobra.Command{
+			Use:   "sub",
+			Short: "subcommand",
+			RunE: Action(func(_ context.Context, current *Context, _ []string) error {
+				fmt.Fprintln(current.Output, current.Build.Version)
+				return nil
+			}),
+		}
+	})
+
+	got := runWith(app, "", "Ada")
+	if got.code != 0 || !ranRoot || got.output != "hi Ada\n" {
+		t.Fatalf("root = %+v, ranRoot=%v", got, ranRoot)
+	}
+	sub := runWith(app, "", "sub")
+	if sub.code != 0 || sub.output != "1.0\n" {
+		t.Fatalf("sub = %+v", sub)
+	}
+	help := runWith(app, "", "--help")
+	if help.code != 0 {
+		t.Fatalf("help = %+v", help)
+	}
+	for _, absent := range []string{"serve", "daemon", "status", "config", "update"} {
+		if strings.Contains(help.output, "\n  "+absent+" ") {
+			t.Errorf("minimal CLI help includes %q:\n%s", absent, help.output)
+		}
+	}
+
+	badRoot := New(sampleName)
+	badRoot.Root(func(command *cobra.Command) {
+		command.Use = "wrong-name"
+	})
+	if res := runWith(badRoot, ""); res.code == 0 || !strings.Contains(res.errors, "wrong-name") {
+		t.Errorf("bad root Use = %+v", res)
+	}
+}
+
+func TestCLIWithConfigurationHasNoServerHints(t *testing.T) {
+	newSandbox(t)
+	settings := configuration.NewSchema()
+	configuration.Add(settings, configuration.Text("GREETING", "Hello"))
+	app := New(sampleName).Build(Build{Version: "1.0.0"})
+	app.Configure(settings)
+
+	help := runWith(app, "", "config", "--help")
+	if help.code != 0 || strings.Contains(help.output, "restart of the server") {
+		t.Errorf("CLI config --help = %+v", help)
+	}
+	set := runWith(app, "", "config", "set", "GREETING", "Hi")
+	if set.code != 0 || set.output != "LIFECYCLE_SAMPLE_GREETING=Hi\n" || set.errors != "" {
+		t.Errorf("CLI config set = %+v", set)
+	}
+}
+
+func TestInteractiveConfigurationMenu(t *testing.T) {
+	newSandbox(t)
+	settings := configuration.NewSchema()
+	configuration.Add(settings, configuration.Choice("MODE", "fast", []string{"fast", "safe"}, configuration.Description("menu.mode")))
+	configuration.Add(settings, configuration.Text("TOKEN", "", configuration.Secret(), configuration.Optional(), configuration.Description("menu.token")))
+	configuration.Add(settings, configuration.Text("ENV_ONLY", "", configuration.EnvironmentOnly(), configuration.Optional(), configuration.Description("menu.env")))
+
+	app := New(sampleName).
+		Build(Build{Version: "1.0.0"}).
+		Text(text.Catalog{
+			text.English: {
+				"menu.mode":  "execution mode",
+				"menu.token": "api token",
+				"menu.env":   "env override",
+			},
+		})
+	app.Configure(settings)
+
+	previousTerminal := isInputTerminal
+	previousReadPassword := readPassword
+	isInputTerminal = func(any) bool { return true }
+	var promptedSecrets []string
+	readPassword = func(_ *Context, prompt string) (string, error) {
+		promptedSecrets = append(promptedSecrets, prompt)
+		return "super-secret-value", nil
+	}
+	t.Cleanup(func() {
+		isInputTerminal = previousTerminal
+		readPassword = previousReadPassword
+	})
+
+	// Pick item 1 (MODE) -> set to "safe", then pick item 2 (TOKEN secret), then empty line to exit.
+	got := runWith(app, "1\nsafe\n2\n\n", "config")
+	if got.code != 0 {
+		t.Fatalf("interactive config = %+v", got)
+	}
+	for _, want := range []string{
+		"1  LIFECYCLE_SAMPLE_MODE",
+		"execution mode",
+		"2  LIFECYCLE_SAMPLE_TOKEN",
+		"-  LIFECYCLE_SAMPLE_ENV_ONLY",
+		"fast/safe",
+		"LIFECYCLE_SAMPLE_MODE=safe",
+		"LIFECYCLE_SAMPLE_TOKEN=********",
+	} {
+		if !strings.Contains(got.output, want) {
+			t.Errorf("interactive output lacks %q:\n%s", want, got.output)
+		}
+	}
+	if strings.Contains(got.output, "super-secret-value") {
+		t.Errorf("interactive output leaked secret:\n%s", got.output)
+	}
+	if len(promptedSecrets) != 1 {
+		t.Errorf("readPassword calls = %d, want 1", len(promptedSecrets))
+	}
+	// Item 3 should be rejected because ENV_ONLY is unnumbered/read-only.
+	invalidChoice := runWith(app, "3\n\n", "config")
+	if invalidChoice.code != 0 || !strings.Contains(invalidChoice.output, "no such item") {
+		t.Errorf("selecting env-only item = %+v", invalidChoice)
+	}
+}
+
+func TestCLIUpdateReplacesBinaryWithoutConfigOrServer(t *testing.T) {
+	newSandbox(t)
+	executable := installTestBinary(t)
+	server := releasesServer(t)
+
+	help := runWith(cliUpdateProgram("1.0.0"), "", "update", "--help")
+	if help.code != 0 || strings.Contains(help.output, "daemon") || strings.Contains(help.output, "configuration file") {
+		t.Errorf("CLI update --help = %+v", help)
+	}
+
+	command := exec.Command(executable, "update")
+	command.Env = append(os.Environ(),
+		programVariable+"=1",
+		programKindVariable+"=cli-update",
+		versionVariable+"=1.0.0",
+		stagedVersionVariable+"=1.1.0",
+		releasesVariable+"="+server.URL,
+	)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cli update: %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), "updated 1.0 -> 1.1\n") {
+		t.Errorf("cli update output = %s", output)
+	}
+}
+
+func TestForegroundServerWithoutDaemon(t *testing.T) {
+	newSandbox(t)
+	app := New(sampleName).
+		Build(Build{Version: "1.0.0"}).
+		Group("extra", "Extra:")
+	app.Serve(func(ctx context.Context, run Run) error {
+		return run.Ready("127.0.0.1:0")
+	})
+	app.Update("TheSlopMachine/" + sampleName)
+	app.Command(func() *cobra.Command {
+		return &cobra.Command{Use: "ping", Short: "ping"}
+	}).Group("extra")
+
+	help := runWith(app, "", "--help")
+	if help.code != 0 {
+		t.Fatalf("help = %+v", help)
+	}
+	for _, present := range []string{"serve", "status", "update", "Extra:", "ping"} {
+		if !strings.Contains(help.output, present) {
+			t.Errorf("help lacks %q:\n%s", present, help.output)
+		}
+	}
+	if strings.Contains(help.output, "\n  daemon ") {
+		t.Errorf("foreground-only server help includes daemon:\n%s", help.output)
+	}
+	status := runWith(app, "", "status")
+	if status.code != notRunningExitCode {
+		t.Errorf("status = %+v, want exit %d", status, notRunningExitCode)
+	}
+}
+
+func TestUseFeatureBundle(t *testing.T) {
+	newSandbox(t)
+	withGreeting := func(program *Program) {
+		program.Command(func() *cobra.Command {
+			return &cobra.Command{
+				Use:   "wave",
+				Short: "wave",
+				RunE: Action(func(_ context.Context, current *Context, _ []string) error {
+					fmt.Fprintln(current.Output, "waved")
+					return nil
+				}),
+			}
+		}).Group(GroupRun)
+	}
+	app := New(sampleName).Build(Build{Version: "1.0.0"}).Use(withGreeting)
+	got := runWith(app, "", "wave")
+	if got.code != 0 || got.output != "waved\n" {
+		t.Errorf("Use feature = %+v", got)
 	}
 }

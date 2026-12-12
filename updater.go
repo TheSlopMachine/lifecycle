@@ -125,10 +125,10 @@ const (
 	latestCheckTimeout = 10 * time.Second
 )
 
-// Updater lets a running server update itself. Serve gets it in Run. A
-// package service hands the update to its update agent. Any other
-// instance starts `update` in the background, which stops the server,
-// updates and starts it again.
+// Updater lets a running server update itself. Serve gets it in Run when
+// Update is enabled. A package service hands the update to its update
+// agent. Any other daemon instance starts `update` in the background,
+// which stops the server, updates and starts it again.
 type Updater struct {
 	current *Context
 	mode    instance.Mode
@@ -162,7 +162,7 @@ func displayVersion(build string) string {
 // Status reports the versions and whether this server can update itself.
 func (updater *Updater) Status(ctx context.Context) (UpdateStatus, error) {
 	current := updater.current
-	status := UpdateStatus{Current: displayVersion(current.Program.Build.Version)}
+	status := UpdateStatus{Current: displayVersion(current.Build.Version)}
 	if manager := current.Installation.Manager; manager != nil {
 		status.Manager = manager.Name
 	}
@@ -280,7 +280,7 @@ func (updater *Updater) block() (UpdateBlock, error) {
 	if current.Installation.Kind == installation.KindContainer {
 		return UpdateBlockContainer, nil
 	}
-	if _, err := version.Parse(current.Program.Build.Version); err != nil {
+	if _, err := version.Parse(current.Build.Version); err != nil {
 		return UpdateBlockDevelopment, nil
 	}
 	manager := current.Installation.Manager
@@ -298,7 +298,7 @@ func (updater *Updater) block() (UpdateBlock, error) {
 		}
 		return "", nil
 	}
-	if updater.mode != instance.ModeDaemon {
+	if !current.Program.hasDaemon() || updater.mode != instance.ModeDaemon {
 		return UpdateBlockForeground, nil
 	}
 	if manager != nil {
@@ -398,13 +398,13 @@ func updateResultPath(current *Context) (string, error) {
 		return "", err
 	}
 	if service != nil {
-		directory, err := updateRuntimeDirectory(current.Program.Name)
+		directory, err := updateRuntimeDirectory(current.Name)
 		if err != nil {
 			return "", err
 		}
 		return filepath.Join(directory, updateResultFile), nil
 	}
-	return current.Layout().File(directories.State, current.Program.Name+".update-result.json")
+	return current.Layout().File(directories.State, current.Name+".update-result.json")
 }
 
 // recordUpdate writes the result of a requested update.

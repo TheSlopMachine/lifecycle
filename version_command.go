@@ -9,7 +9,7 @@ import (
 	"github.com/TheSlopMachine/lifecycle/text"
 )
 
-func newVersionCommand(program *Program) *cobra.Command {
+func newVersionCommand(_ *Program) *cobra.Command {
 	command := &cobra.Command{
 		Use:     "version",
 		Short:   text.T("lifecycle.version.short"),
@@ -20,12 +20,12 @@ func newVersionCommand(program *Program) *cobra.Command {
 			output := current.Output
 			// The first line is a contract: update reads the version of a new
 			// binary from it.
-			fmt.Fprintln(output, packaging.VersionLinePrefix(program.Name)+program.Build.Version)
-			fmt.Fprintf(output, "  %s %s\n", text.T("lifecycle.version.commit"), program.Build.Commit)
-			fmt.Fprintf(output, "  %s %s\n", text.T("lifecycle.version.built"), program.Build.Time)
+			fmt.Fprintln(output, packaging.VersionLinePrefix(current.Name)+current.Build.Version)
+			fmt.Fprintf(output, "  %s %s\n", text.T("lifecycle.version.commit"), current.Build.Commit)
+			fmt.Fprintf(output, "  %s %s\n", text.T("lifecycle.version.built"), current.Build.Time)
 			fmt.Fprintf(output, "  %s %s\n", text.T("lifecycle.version.installed"), installationLabel(current.Installation))
 			return nil
 		},
 	}
-	return annotate(command, annotationContext, contextInstallation)
+	return annotatePreparation(command, PrepareInstallation)
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## Done (2026-12-12, v1.0.0)
+
+- **Composable CLI-first API (breaking)**: Replaced the monolithic `lifecycle.Program` struct and `lifecycle.Execute(Program)` with `lifecycle.New(name)` and fluent feature builders (`Build`, `Summary`, `Text`, `Configure`, `Serve`, `Daemon`, `Update`, `Root`, `Command`, `Group`, `Use`, `Action`, `Execute`, `Main`). Pure CLI tools no longer need `Serve`, `Settings`, `Repository`, or a `daemon` subcommand.
+- **Server-less and daemon-less execution**: `Context.Layout()` resolves user XDG directories and development/production profiles even without `Configure`. `Update` runs standalone for CLI tools, `Serve` runs foreground-only servers without `daemon` or `update-agent`, and `config` / `update` help text and side effects adapt to the attached features.
+- **Interactive `config` menu**: Masked secret values in prompts, read secret values without terminal echo, displayed key descriptions and valid `Choice`/`Boolean` options, and marked `EnvironmentOnly` keys as read-only.
+- **Homebrew detection without `Update`**: `packagemanager.Named` for Homebrew no longer fails when `HomebrewTap` is empty, so `version` reports `package (Homebrew)` on CLI tools without `Update`.
+- **`lifecycletest`**: Updated `Run` and `Migrations` for `*lifecycle.Program` and added `RunWithInput`.
+
 ## Done (2026-12-06, v0.2.0)
 
 - Added `Run.Updater`: a server shows the update status and starts an update from its dashboard.

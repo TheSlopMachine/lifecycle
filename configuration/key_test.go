@@ -2,6 +2,7 @@ package configuration
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -69,7 +70,23 @@ func TestOptions(t *testing.T) {
 		t.Errorf("options = %+v", key.properties)
 	}
 	plain := Text("NAME", "x")
-	if plain.Storage() != StorageFile || plain.Secret() || plain.Optional() {
+	if plain.Storage() != StorageFile || plain.Secret() || plain.Optional() || plain.Choices() != nil {
 		t.Errorf("defaults = %+v", plain.properties)
+	}
+}
+
+func TestChoices(t *testing.T) {
+	choice := Choice("LEVEL", "info", []string{"debug", "info"})
+	got := choice.Choices()
+	if !slices.Equal(got, []string{"debug", "info"}) {
+		t.Fatalf("Choice.Choices() = %v", got)
+	}
+	got[0] = "mutated"
+	if !slices.Equal(choice.Choices(), []string{"debug", "info"}) {
+		t.Errorf("Choice.Choices() mutated internal slice: %v", choice.Choices())
+	}
+	flag := Boolean("FLAG", false)
+	if !slices.Equal(flag.Choices(), []string{"true", "false"}) {
+		t.Errorf("Boolean.Choices() = %v", flag.Choices())
 	}
 }

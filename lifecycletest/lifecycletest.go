@@ -64,10 +64,17 @@ type Result struct {
 
 // Run runs the program in the test process with arguments and returns
 // what it printed and its exit code.
-func Run(t testing.TB, program lifecycle.Program, arguments ...string) Result {
+func Run(t testing.TB, program *lifecycle.Program, arguments ...string) Result {
+	t.Helper()
+	return RunWithInput(t, program, "", arguments...)
+}
+
+// RunWithInput runs the program in the test process with standard input
+// and arguments, returning what it printed and its exit code.
+func RunWithInput(t testing.TB, program *lifecycle.Program, input string, arguments ...string) Result {
 	t.Helper()
 	var output, errorOutput bytes.Buffer
-	code := lifecycle.Main(program, arguments, strings.NewReader(""), &output, &errorOutput)
+	code := program.Main(arguments, strings.NewReader(input), &output, &errorOutput)
 	return Result{Output: output.String(), Errors: errorOutput.String(), Code: code}
 }
 
@@ -77,9 +84,13 @@ var fixtureName = regexp.MustCompile(`^version-([0-9]+)\.env$`)
 // fixtures in directory: every "version-N.env" must migrate to the content
 // of "latest.env". Keep one fixture per released configuration version, so
 // a new migration that breaks an old file fails the tests.
-func Migrations(t testing.TB, program lifecycle.Program, directory string) {
+func Migrations(t testing.TB, program *lifecycle.Program, directory string) {
 	t.Helper()
-	if err := configuration.ValidateMigrations(program.Migrations); err != nil {
+	if !program.HasConfiguration() {
+		t.Fatalf("program %q has no configuration feature", program.Name())
+	}
+	migrations := program.Migrations()
+	if err := configuration.ValidateMigrations(migrations); err != nil {
 		t.Fatal(err)
 	}
 	latest, err := os.ReadFile(filepath.Join(directory, "latest.env"))
@@ -90,7 +101,7 @@ func Migrations(t testing.TB, program lifecycle.Program, directory string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefix := configuration.Prefix(program.Name)
+	prefix := configuration.Prefix(program.Name())
 	var versions []int
 	for _, entry := range entries {
 		match := fixtureName.FindStringSubmatch(entry.Name())
@@ -108,7 +119,7 @@ func Migrations(t testing.TB, program lifecycle.Program, directory string) {
 			t.Errorf("%s records version %d (%v), want %d", entry.Name(), recorded, err, version)
 			continue
 		}
-		if _, err := configuration.Migrate(document, program.Migrations); err != nil {
+		if _, err := configuration.Migrate(document, migrations); err != nil {
 			t.Errorf("%s: %v", entry.Name(), err)
 			continue
 		}

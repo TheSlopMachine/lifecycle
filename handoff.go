@@ -105,7 +105,7 @@ func handOff(current *Context, requested bool) error {
 
 // updateLogPath returns the log of an update that runs in the background.
 func updateLogPath(current *Context) (string, error) {
-	return current.Layout().File(directories.State, current.Program.Name+".update.log")
+	return current.Layout().File(directories.State, current.Name+".update.log")
 }
 
 // copyExecutable writes the binary at source to target, replacing it. A

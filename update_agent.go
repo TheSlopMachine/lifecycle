@@ -31,7 +31,7 @@ const updateRequestInterval = time.Second
 // asks with an empty request file in its state directory. The agent runs as
 // root under its own service, removes the request, updates and runs the
 // installed binary in its own process.
-func newUpdateAgentCommand(program *Program) *cobra.Command {
+func newUpdateAgentCommand(_ *Program) *cobra.Command {
 	command := &cobra.Command{
 		Use:    packaging.UpdaterArguments[0],
 		Short:  text.T("lifecycle.agent.short"),
@@ -44,7 +44,7 @@ func newUpdateAgentCommand(program *Program) *cobra.Command {
 	annotate(command, annotationRoot, rootAgent)
 	// The agent never writes the configuration file: root would own the
 	// backup of a migration. The update migrates it as its owner.
-	annotate(command, annotationContext, contextLenient)
+	annotatePreparation(command, PrepareLenient)
 	return command
 }
 
@@ -54,9 +54,13 @@ func runUpdateAgent(ctx context.Context, current *Context) error {
 		return err
 	}
 	if service == nil {
-		return errors.New(text.T("lifecycle.agent.no_service", current.Configuration.Path))
+		target := current.Name
+		if current.Configuration != nil {
+			target = current.Configuration.Path
+		}
+		return errors.New(text.T("lifecycle.agent.no_service", target))
 	}
-	directory, err := updateRuntimeDirectory(current.Program.Name)
+	directory, err := updateRuntimeDirectory(current.Name)
 	if err != nil {
 		return err
 	}
@@ -75,7 +79,7 @@ func runUpdateAgent(ctx context.Context, current *Context) error {
 	lock, err := instance.Acquire(lockPath, instance.Info{
 		Mode:       instance.ModeUpdateAgent,
 		Executable: current.Installation.Executable,
-		Version:    current.Program.Build.Version,
+		Version:    current.Build.Version,
 	})
 	if err != nil {
 		return err
@@ -85,7 +89,7 @@ func runUpdateAgent(ctx context.Context, current *Context) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop, err := process.ShutdownContext(ctx, current.Program.Name+"-updater")
+	ctx, stop, err := process.ShutdownContext(ctx, current.Name+"-updater")
 	if err != nil {
 		return err
 	}
@@ -175,7 +179,7 @@ func binaryReplaced(executable string) (func() (bool, error), error) {
 // updateRequestPath returns the file that asks the update agent for an
 // update. The service user writes it; root only removes it.
 func updateRequestPath(current *Context) (string, error) {
-	return current.Layout().File(directories.State, current.Program.Name+".update-request")
+	return current.Layout().File(directories.State, current.Name+".update-request")
 }
 
 // requestUpdate asks the update agent for an update.
@@ -196,7 +200,7 @@ func requestUpdate(current *Context) error {
 
 // updateAgentRuns reports whether the update agent holds its lock.
 func updateAgentRuns(current *Context) (bool, error) {
-	directory, err := updateRuntimeDirectory(current.Program.Name)
+	directory, err := updateRuntimeDirectory(current.Name)
 	if err != nil {
 		return false, err
 	}

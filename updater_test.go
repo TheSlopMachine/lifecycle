@@ -28,11 +28,20 @@ import (
 func testContext(t *testing.T, build string, found installation.Installation) *Context {
 	t.Helper()
 	program := sampleProgram(build)
-	resolved, err := configuration.Resolve(configuration.Request{Name: program.Name, Schema: program.Settings, Migrations: program.Migrations})
+	resolved, err := configuration.Resolve(configuration.Request{Name: program.Name(), Schema: program.configuration.schema, Migrations: program.Migrations()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Context{Program: &program, Installation: found, Configuration: resolved, Output: os.Stdout, Errors: os.Stderr}
+	return &Context{
+		Program:       program,
+		Name:          program.Name(),
+		Build:         program.resolvedBuild(),
+		Installation:  found,
+		Configuration: resolved,
+		layout:        resolved.Layout,
+		Output:        os.Stdout,
+		Errors:        os.Stderr,
+	}
 }
 
 func TestUpdateBlocks(t *testing.T) {

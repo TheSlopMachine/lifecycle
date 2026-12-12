@@ -14,7 +14,7 @@ func newServeCommand(program *Program) *cobra.Command {
 	command := &cobra.Command{
 		Use:     "serve",
 		Short:   text.T("lifecycle.serve.short"),
-		Long:    text.T("lifecycle.serve.long", program.Name),
+		Long:    serveLongText(program),
 		GroupID: GroupRun,
 		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
@@ -30,11 +30,19 @@ func newServeCommand(program *Program) *cobra.Command {
 	return command
 }
 
+func serveLongText(program *Program) string {
+	longText := text.T("lifecycle.serve.long")
+	if program.configuration != nil {
+		longText += "\n\n" + text.T("lifecycle.serve.long.configuration", program.name)
+	}
+	return longText
+}
+
 // serve runs the program server under the instance lock. Stop requests
 // count from the start: one during startup ends the server right after it
 // starts, never in the middle of a migration.
 func serve(current *Context, command *cobra.Command, mode instance.Mode) error {
-	ctx, stop, err := process.ShutdownContext(command.Context(), current.Program.Name)
+	ctx, stop, err := process.ShutdownContext(command.Context(), current.Name)
 	if err != nil {
 		return err
 	}
@@ -52,17 +60,20 @@ func serve(current *Context, command *cobra.Command, mode instance.Mode) error {
 	lock, err := instance.Acquire(lockPath, instance.Info{
 		Mode:       mode,
 		Executable: current.Installation.Executable,
-		Version:    current.Program.Build.Version,
+		Version:    current.Build.Version,
 	})
 	if err != nil {
 		return err
 	}
-	serveErr := current.Program.Serve(ctx, Run{
+	var updater *Updater
+	if current.Program.update != nil {
+		updater = newUpdater(current, mode)
+	}
+	serveErr := current.Program.server.run(ctx, Run{
 		Context: current,
-		Values:  current.Values(),
 		Mode:    mode,
 		Ready:   lock.MarkReady,
-		Updater: newUpdater(current, mode),
+		Updater: updater,
 	})
 	if releaseErr := lock.Release(); releaseErr != nil && serveErr == nil {
 		return releaseErr

@@ -13,7 +13,7 @@ import (
 	"github.com/TheSlopMachine/lifecycle/text"
 )
 
-func newStatusCommand(program *Program) *cobra.Command {
+func newStatusCommand(_ *Program) *cobra.Command {
 	return &cobra.Command{
 		Use:     "status",
 		Short:   text.T("lifecycle.status.short"),
@@ -45,7 +45,7 @@ func runStatus(command *cobra.Command, current *Context, full bool) error {
 	if service != "" {
 		row("lifecycle.status.label.service", service)
 	}
-	if supervised {
+	if supervised && current.Program.update != nil {
 		agentRuns, err := updateAgentRuns(current)
 		if err != nil {
 			return err
@@ -79,8 +79,8 @@ func runStatus(command *cobra.Command, current *Context, full bool) error {
 	if info.Version != "" {
 		row("lifecycle.status.label.version", info.Version)
 	}
-	if full && current.Program.Hooks.Status != nil {
-		for _, extra := range current.Program.Hooks.Status(command.Context(), current, info) {
+	if full && current.Program.server.status != nil {
+		for _, extra := range current.Program.server.status(command.Context(), current, info) {
 			fmt.Fprintf(writer, "%s\t%s\n", extra.Label, extra.Value)
 		}
 	}

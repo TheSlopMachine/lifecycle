@@ -84,9 +84,10 @@ func TestNamedRejectsUnknownMarker(t *testing.T) {
 	}
 }
 
-func TestNamedHomebrewNeedsTap(t *testing.T) {
-	if _, err := Named("Homebrew", Program{Name: "hello"}, lookPathOf()); err == nil {
-		t.Error("Named(Homebrew) without a tap succeeded")
+func TestNamedHomebrewWithoutTapHasNoCommands(t *testing.T) {
+	manager, err := Named("Homebrew", Program{Name: "hello"}, lookPathOf())
+	if err != nil || manager.Name != packaging.ManagerHomebrew || len(manager.Commands) != 0 || !manager.MovesBinary {
+		t.Errorf("Named(Homebrew) without a tap = %+v, %v, want Homebrew with no commands", manager, err)
 	}
 }
 

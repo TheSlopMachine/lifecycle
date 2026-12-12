@@ -46,6 +46,9 @@ Push and tag only under `../llm-router/.agents/skills/release-workflow/SKILL.md`
 
 ## 5. Compatibility
 
+- Follow strict Semantic Versioning (`MAJOR.MINOR.PATCH`) starting at `v1.0.0`:
+  - Major (`vX.0.0`, with a `/vN` Go module path suffix for `N >= 2`): any breaking change to exported Go APIs or to runtime/packaging contracts (the lock record, the stop event name, the package marker, and the service names).
+  - Minor (`vX.Y.0`): backwards-compatible features and additions.
+  - Patch (`vX.Y.Z`): backwards-compatible bug fixes.
 - A released configuration migration is frozen: never edited, never reused, never removed.
-- The lock record, the stop event name, the package marker and the service names are contracts with running processes and with llm-packages. A change to one is a breaking change.
 - Versions follow semver. `docs/CHANGELOG.md` keeps one unreleased entry at the top: `## Done (YYYY-MM-DD, vX.Y.Z)`, the latest tag bumped by the highest level among its items.

@@ -85,7 +85,7 @@ func Named(name string, program Program, lookPath func(string) (string, error)) 
 		return &Manager{Name: name, Commands: [][]string{{"scoop", "update"}, {"scoop", "update", binary}}, MovesBinary: true}, nil
 	case packaging.ManagerHomebrew:
 		if program.HomebrewTap == "" {
-			return nil, fmt.Errorf("%s: the program names no Homebrew tap", name)
+			return &Manager{Name: name, ReplacesRunning: true, MovesBinary: true}, nil
 		}
 		return &Manager{Name: name, Commands: [][]string{{"brew", "upgrade", program.HomebrewTap + "/" + binary}}, ReplacesRunning: true, MovesBinary: true}, nil
 	case packaging.ManagerNix:

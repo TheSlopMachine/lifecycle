@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,9 @@ type Definition interface {
 	Secret() bool
 	// Optional keys may resolve to an empty value.
 	Optional() bool
+	// Choices returns the allowed values for a fixed-choice or boolean key,
+	// or nil when any value of the key's type is accepted.
+	Choices() []string
 	// Default returns the value used when nothing sets the key.
 	Default(layout directories.Layout) (string, error)
 	// Normalize validates raw and returns the text stored in the file.
@@ -46,6 +50,7 @@ type properties struct {
 	storage     Storage
 	secret      bool
 	optional    bool
+	choices     []string
 }
 
 func (properties *properties) Name() string        { return properties.name }
@@ -53,6 +58,7 @@ func (properties *properties) Description() string { return properties.descripti
 func (properties *properties) Storage() Storage    { return properties.storage }
 func (properties *properties) Secret() bool        { return properties.secret }
 func (properties *properties) Optional() bool      { return properties.optional }
+func (properties *properties) Choices() []string   { return slices.Clone(properties.choices) }
 
 // Option changes a key at declaration.
 type Option func(*properties)
@@ -207,7 +213,9 @@ func Choice(name, defaultValue string, choices []string, options ...Option) *Key
 		}
 		return "", fmt.Errorf("%q is not one of %s", raw, strings.Join(choices, ", "))
 	}
-	return New(name, defaultValue, parse, identity, options...)
+	key := New(name, defaultValue, parse, identity, options...)
+	key.choices = slices.Clone(choices)
+	return key
 }
 
 // Boolean declares true or false.
@@ -219,7 +227,9 @@ func Boolean(name string, defaultValue bool, options ...Option) *Key[bool] {
 		}
 		return value, nil
 	}
-	return New(name, defaultValue, parse, strconv.FormatBool, options...)
+	key := New(name, defaultValue, parse, strconv.FormatBool, options...)
+	key.choices = []string{"true", "false"}
+	return key
 }
 
 // Duration declares a Go duration such as 30s or 5m.

@@ -17,21 +17,31 @@ import (
 	"github.com/TheSlopMachine/lifecycle/text"
 )
 
-// secretMask replaces a secret value in `config list`.
+// secretMask replaces a secret value in `config list` and the interactive menu.
 const secretMask = "********"
 
+// Package seams for testing terminal detection and hidden password input.
+var (
+	isInputTerminal = isTerminal
+	readPassword    = readTerminalPassword
+)
+
 func newConfigurationCommand(program *Program) *cobra.Command {
+	longText := text.T("lifecycle.config.long", program.prefix()+configuration.FileVariable)
+	if program.server != nil {
+		longText += "\n\n" + text.T("lifecycle.config.long.server")
+	}
 	command := &cobra.Command{
 		Use:     "config",
 		Short:   text.T("lifecycle.config.short"),
-		Long:    text.T("lifecycle.config.long", program.prefix()+configuration.FileVariable),
+		Long:    longText,
 		GroupID: GroupConfigure,
 		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return configurationMenu(ContextOf(command))
 		},
 	}
-	annotate(command, annotationContext, contextLenient)
+	annotatePreparation(command, PrepareLenient)
 	var force, check bool
 	initialize := &cobra.Command{
 		Use:   "init",
@@ -56,7 +66,7 @@ func newConfigurationCommand(program *Program) *cobra.Command {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
 		var names []string
-		for _, definition := range program.Settings.Definitions() {
+		for _, definition := range program.configuration.schema.Definitions() {
 			names = append(names, program.prefix()+definition.Name())
 		}
 		return names, cobra.ShellCompDirectiveNoFileComp
@@ -104,9 +114,9 @@ func newConfigurationCommand(program *Program) *cobra.Command {
 }
 
 func lookupKey(current *Context, name string) (configuration.Definition, error) {
-	definition, found := current.Program.Settings.Lookup(name, current.Program.prefix())
+	definition, found := current.Program.configuration.schema.Lookup(name, current.Program.prefix())
 	if !found {
-		return nil, errors.New(text.T("lifecycle.config.unknown_key", name, current.Program.Name))
+		return nil, errors.New(text.T("lifecycle.config.unknown_key", name, current.Name))
 	}
 	return definition, nil
 }
@@ -121,7 +131,7 @@ func configurationInitialize(current *Context, force bool) error {
 	if resolved.Exists && !force {
 		return errors.New(text.T("lifecycle.config.exists", resolved.Path))
 	}
-	document, err := configuration.Template(resolved.Layout, current.Program.Settings, resolved.Latest())
+	document, err := configuration.Template(resolved.Layout, current.Program.configuration.schema, resolved.Latest())
 	if err != nil {
 		return err
 	}
@@ -148,14 +158,8 @@ func configurationList(current *Context) error {
 	fmt.Fprintln(current.Errors, text.T("lifecycle.config.file", current.Configuration.Path))
 	writer := tabwriter.NewWriter(current.Output, 0, 0, 2, ' ', 0)
 	for _, found := range current.Values().Settings() {
-		value := found.Value
-		if found.Definition.Secret() && value != "" {
-			value = secretMask
-		}
-		description := ""
-		if key := found.Definition.Description(); key != "" {
-			description = text.T(key)
-		}
+		value := displaySettingValue(found)
+		description := settingDescription(found.Definition)
 		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n", found.Name, value, text.T("lifecycle.config.source."+string(found.Source)), description)
 	}
 	return writer.Flush()
@@ -187,7 +191,11 @@ func configurationSet(current *Context, name, raw string) error {
 	if err := current.Configuration.Save(document); err != nil {
 		return err
 	}
-	fmt.Fprintf(current.Output, "%s=%s\n", fullName, normalized)
+	printed := normalized
+	if definition.Secret() {
+		printed = secretMask
+	}
+	fmt.Fprintf(current.Output, "%s=%s\n", fullName, printed)
 	return reportEffects(current, definition)
 }
 
@@ -220,15 +228,18 @@ func configurationUnset(current *Context, name string) error {
 }
 
 // reportEffects warns about an environment value that wins over the file
-// and about a running server that keeps the old value until restart.
+// and, when Server is enabled, about a running server that keeps the old
+// value until restart.
 func reportEffects(current *Context, definition configuration.Definition) error {
 	if setting(current, definition).Source == configuration.SourceEnvironment {
 		fmt.Fprintln(current.Errors, text.T("lifecycle.config.environment_wins", current.Program.prefix()+definition.Name()))
 	}
-	if _, held, err := current.Instance(); err != nil {
-		return err
-	} else if held {
-		fmt.Fprintln(current.Errors, text.T("lifecycle.config.restart"))
+	if current.Program.server != nil {
+		if _, held, err := current.Instance(); err != nil {
+			return err
+		} else if held {
+			fmt.Fprintln(current.Errors, text.T("lifecycle.config.restart"))
+		}
 	}
 	return nil
 }
@@ -256,20 +267,28 @@ func configurationMigrate(current *Context, check bool) error {
 // configurationMenu lists the keys and edits one at a time: pick a number,
 // type a value. An empty line leaves the menu.
 func configurationMenu(current *Context) error {
-	if !isTerminal(current.Input) {
+	if !isInputTerminal(current.Input) {
 		return errors.New(text.T("lifecycle.config.need_terminal"))
 	}
 	reader := bufio.NewReader(current.Input)
 	for {
 		settings := current.Values().Settings()
+		editable := make([]configuration.Setting, 0, len(settings))
 		fmt.Fprintf(current.Output, "\n%s\n\n", current.Configuration.Path)
 		writer := tabwriter.NewWriter(current.Output, 0, 0, 2, ' ', 0)
-		for index, found := range settings {
-			value := found.Value
-			if found.Definition.Secret() && value != "" {
-				value = secretMask
+		for _, found := range settings {
+			selector := "-"
+			if found.Definition.Storage() == configuration.StorageFile {
+				editable = append(editable, found)
+				selector = strconv.Itoa(len(editable))
 			}
-			fmt.Fprintf(writer, "%d\t%s\t%s\t%s\n", index+1, found.Name, value, text.T("lifecycle.config.source."+string(found.Source)))
+			fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n",
+				selector,
+				found.Name,
+				displaySettingValue(found),
+				text.T("lifecycle.config.source."+string(found.Source)),
+				settingDescription(found.Definition),
+			)
 		}
 		if err := writer.Flush(); err != nil {
 			return err
@@ -286,12 +305,18 @@ func configurationMenu(current *Context) error {
 			return nil
 		}
 		number, err := strconv.Atoi(choice)
-		if err != nil || number < 1 || number > len(settings) {
+		if err != nil || number < 1 || number > len(editable) {
 			fmt.Fprintln(current.Output, text.T("lifecycle.config.no_item"))
 			continue
 		}
-		chosen := settings[number-1]
-		value, err := promptLine(current, reader, text.T("lifecycle.config.prompt.value", chosen.Name, chosen.Value))
+		chosen := editable[number-1]
+		prompt := valuePrompt(chosen)
+		var value string
+		if chosen.Definition.Secret() {
+			value, err = readPassword(current, prompt)
+		} else {
+			value, err = promptLine(current, reader, prompt)
+		}
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -316,6 +341,28 @@ func configurationMenu(current *Context) error {
 	}
 }
 
+func displaySettingValue(found configuration.Setting) string {
+	if found.Definition.Secret() && found.Value != "" {
+		return secretMask
+	}
+	return found.Value
+}
+
+func settingDescription(definition configuration.Definition) string {
+	if key := definition.Description(); key != "" {
+		return text.T(key)
+	}
+	return ""
+}
+
+func valuePrompt(chosen configuration.Setting) string {
+	displayed := displaySettingValue(chosen)
+	if choices := chosen.Definition.Choices(); len(choices) > 0 {
+		return text.T("lifecycle.config.prompt.value_choices", chosen.Name, displayed, strings.Join(choices, "/"))
+	}
+	return text.T("lifecycle.config.prompt.value", chosen.Name, displayed)
+}
+
 // promptLine prints a prompt and reads one trimmed line.
 func promptLine(current *Context, reader *bufio.Reader, prompt string) (string, error) {
 	fmt.Fprint(current.Output, prompt)
@@ -327,6 +374,20 @@ func promptLine(current *Context, reader *bufio.Reader, prompt string) (string, 
 		return "", text.Wrap(err, "lifecycle.prompt.read_input")
 	}
 	return strings.TrimSpace(line), nil
+}
+
+func readTerminalPassword(current *Context, prompt string) (string, error) {
+	file, ok := current.Input.(*os.File)
+	if !ok {
+		return "", errors.New(text.T("lifecycle.config.need_terminal"))
+	}
+	fmt.Fprint(current.Output, prompt)
+	raw, err := term.ReadPassword(int(file.Fd()))
+	fmt.Fprintln(current.Output)
+	if err != nil {
+		return "", text.Wrap(err, "lifecycle.prompt.read_input")
+	}
+	return strings.TrimSpace(string(raw)), nil
 }
 
 // isTerminal reports whether stream is a terminal.

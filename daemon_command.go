@@ -21,7 +21,7 @@ func newDaemonCommand(program *Program) *cobra.Command {
 	command := &cobra.Command{
 		Use:     "daemon",
 		Short:   text.T("lifecycle.daemon.short"),
-		Long:    text.T("lifecycle.daemon.long", program.Name),
+		Long:    text.T("lifecycle.daemon.long", program.name),
 		GroupID: GroupRun,
 		Args:    cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
@@ -98,13 +98,13 @@ func (current *Context) background(executable string) (daemon.Daemon, error) {
 		return daemon.Daemon{}, err
 	}
 	return daemon.Daemon{
-		Name:       current.Program.Name,
+		Name:       current.Name,
 		Executable: executable,
 		Arguments:  packaging.ServiceArguments,
 		LockPath:   lockPath,
 		LogPath:    daemon.LogPath(state, lockPath),
 		Output:     current.Output,
-		Options:    daemon.DefaultOptions(),
+		Options:    current.Program.server.daemonOptionsOrDefault(),
 	}, nil
 }
 
@@ -183,7 +183,11 @@ func requireSupervisor(current *Context) (supervisor.Supervisor, error) {
 		return nil, err
 	}
 	if service == nil {
-		return nil, errors.New(text.T("lifecycle.daemon.no_service", current.Configuration.Path))
+		path := current.Name
+		if current.Configuration != nil {
+			path = current.Configuration.Path
+		}
+		return nil, errors.New(text.T("lifecycle.daemon.no_service", path))
 	}
 	return service, nil
 }
@@ -194,7 +198,7 @@ func daemonEnable(current *Context, now bool) error {
 		return err
 	}
 	if err := service.Enable(); errors.Is(err, supervisor.ErrDeclarative) {
-		return errors.New(text.T("lifecycle.daemon.declarative", current.Program.Name))
+		return errors.New(text.T("lifecycle.daemon.declarative", current.Name))
 	} else if err != nil {
 		return err
 	}
@@ -211,7 +215,7 @@ func daemonDisable(current *Context, now bool) error {
 		return err
 	}
 	if err := service.Disable(); errors.Is(err, supervisor.ErrDeclarative) {
-		return errors.New(text.T("lifecycle.daemon.declarative", current.Program.Name))
+		return errors.New(text.T("lifecycle.daemon.declarative", current.Name))
 	} else if err != nil {
 		return err
 	}
@@ -230,7 +234,7 @@ func runServiceAction(current *Context, service supervisor.Supervisor, action fu
 	if err := action(); err != nil {
 		return err
 	}
-	options := daemon.DefaultOptions()
+	options := current.Program.server.daemonOptionsOrDefault()
 	began := time.Now()
 	noticed := false
 	for {
